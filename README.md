@@ -100,12 +100,51 @@ Pure Bun JS JSON-RPC 2.0 MCP server exposing `list_local_models`, `load_local_mo
 
 ---
 
+## Multiple Companies (`companies.local.json`)
+
+One machine can work for more than one company. Copy [`companies.example.json`](companies.example.json) to `companies.local.json` (gitignored) to declare one entry per company, keyed by `slug`.
+
+| Field | Meaning |
+| --- | --- |
+| `slug` | Company id used in `--company <slug>`, Keychain names, and `~/.config/<slug>` |
+| `apex` | Company apex domain (for example `beta.example`) |
+| `team` | Cloudflare Zero Trust team slug (for example `beta` → `beta.cloudflareaccess.com`) |
+| `mode` | `ssh` (company owns a tunnel and SSH CA) or `access` (app-only; no tunnel) |
+| `session_duration` | Access session length, `720h` |
+| `keychain_service` | Keychain item holding the company admin token, default `<slug>-cf-admin` |
+| `ssh_alias`, `apps` | Optional. Existing SSH host to reuse, and the Access-protected app URLs to check |
+
+Each company's Access tokens and SSH CA stay separate, so one company's login or logout never touches another's.
+
+### `access` mode (app-only company)
+
+```bash
+bun setup.js access --company beta --ssh-alias studio
+```
+
+For a company whose apps are behind Cloudflare Access but that does not need a new tunnel:
+
+- Verifies `cloudflared` and that the Keychain item `<company>-cf-admin` exists (by name only; no value is printed).
+- Installs `~/.local/bin/<company>-access-logout`, which removes only that company's `~/.cloudflared` tokens.
+- Checks for a cached Access token per app. A missing one prints the `cloudflared access login <url>` command to run.
+- Reuses existing SSH hosts. It does not create a tunnel.
+
+### CA merge for SSH
+
+[`scripts/access-ssh-setup.py`](scripts/access-ssh-setup.py) appends a new company's Access SSH CA to `/etc/ssh/cloudflare-access-ca.pub` when that CA line is not already present. It does not overwrite the file, so existing company CAs stay in place.
+
+See [`CLOUDFLARE.md`](CLOUDFLARE.md#multi-company-support-companieslocaljson--access-mode) for the Cloudflare side.
+
+---
+
 ## Repository Map
 
 | Path | Purpose |
 | --- | --- |
-| [`setup.js`](setup.js) | Pure Bun JS installer & verifier (`host`, `client`, `grok`, `verify`) |
+| [`setup.js`](setup.js) | Pure Bun JS installer & verifier (`host`, `client`, `access`, `grok`, `verify`) |
 | [`config.toml`](config.toml) | Zero-comment structured company & machine configuration |
+| [`companies.example.json`](companies.example.json) | Example multi-company registry (copy to gitignored `companies.local.json`) |
+| [`scripts/access-ssh-setup.py`](scripts/access-ssh-setup.py) | Access SSH CA setup; merges new CAs into `/etc/ssh/cloudflare-access-ca.pub` |
 | [`versions.json`](versions.json) | Static package version lockfile & Bun-only runtime policy |
 | [`.grok/config.toml`](.grok/config.toml) | Deterministic Grok Build config, `[permission]` rules, `[ui.status_line]`, oMLX models & MCP |
 | [`.grok/mcp/omlx-local-mcp.js`](.grok/mcp/omlx-local-mcp.js) | Pure Bun JS MCP server (`stdio` + Streamable HTTP `--http`) |

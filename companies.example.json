@@ -1,0 +1,25 @@
+{
+  "companies": [
+    {
+      "slug": "acme",
+      "apex": "acme.example",
+      "team": "acme",
+      "mode": "ssh",
+      "session_duration": "720h",
+      "keychain_service": "acme-cf-admin"
+    },
+    {
+      "slug": "beta",
+      "apex": "beta.example",
+      "team": "beta",
+      "mode": "access",
+      "session_duration": "720h",
+      "keychain_service": "beta-cf-admin",
+      "ssh_alias": "studio",
+      "apps": [
+        "https://admin.beta.example",
+        "https://mcp.beta.example"
+      ]
+    }
+  ]
+}
