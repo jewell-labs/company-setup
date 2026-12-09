@@ -389,6 +389,8 @@ async function installGrokConfig(targetHome, cfg) {
   const hookDefSrc = join(WORK_DIR, "session-start-versions.json");
   const repoHookScriptSrc = join(WORK_DIR, "repo-context.js");
   const repoHookDefSrc = join(WORK_DIR, "session-start-repo-context.json");
+  const syncHookScriptSrc = join(WORK_DIR, "check-company-setup.js");
+  const syncHookDefSrc = join(WORK_DIR, "session-start-company-setup.json");
   const statuslineSrc = join(WORK_DIR, "statusline.sh");
   const statusStateShSrc = join(WORK_DIR, "statusline-state.sh");
   const statusStateJsonSrc = join(WORK_DIR, "statusline-state.json");
@@ -402,6 +404,8 @@ async function installGrokConfig(targetHome, cfg) {
   if (!(await fetchAsset(".grok/hooks/session-start-versions.json", hookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-versions.json");
   if (!(await fetchAsset(".grok/hooks/repo-context.js", repoHookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/repo-context.js");
   if (!(await fetchAsset(".grok/hooks/session-start-repo-context.json", repoHookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-repo-context.json");
+  if (!(await fetchAsset(".grok/hooks/check-company-setup.js", syncHookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/check-company-setup.js");
+  if (!(await fetchAsset(".grok/hooks/session-start-company-setup.json", syncHookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-company-setup.json");
   if (!(await fetchAsset(".grok/statusline.sh", statuslineSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/statusline.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.sh", statusStateShSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.json", statusStateJsonSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.json");
@@ -451,6 +455,20 @@ async function installGrokConfig(targetHome, cfg) {
   const renderedRepoHookDef = readFileSync(repoHookDefSrc, "utf8").replaceAll("__HOME__", targetHome);
   writeFileSync(dstRepoHookDef, renderedRepoHookDef, "utf8");
   chmodSync(dstRepoHookDef, 0o644);
+
+  const dstSyncHookScript = join(hooksDir, "check-company-setup.js");
+  copyFileSync(syncHookScriptSrc, dstSyncHookScript);
+  chmodSync(dstSyncHookScript, 0o755);
+
+  const dstSyncHookDef = join(hooksDir, "session-start-company-setup.json");
+  const renderedSyncHookDef = readFileSync(syncHookDefSrc, "utf8").replaceAll("__HOME__", targetHome);
+  writeFileSync(dstSyncHookDef, renderedSyncHookDef, "utf8");
+  chmodSync(dstSyncHookDef, 0o644);
+
+  const gitHead = sh(["git", "-C", SCRIPT_DIR, "rev-parse", "HEAD"]);
+  if (gitHead.ok && gitHead.stdout.trim()) {
+    writeFileSync(join(grokDir, "company-setup.commit"), gitHead.stdout.trim() + "\n", "utf8");
+  }
 
   const dstStatusline = join(grokDir, "statusline.sh");
   copyFileSync(statuslineSrc, dstStatusline);
@@ -589,6 +607,23 @@ function verifyGrokConfig(targetHome, omlxPort) {
   const localCoderAgentPath = join(grokDir, "agents", "local-coder.md");
   if (existsSync(localCoderAgentPath)) checkPass(`${localCoderAgentPath} present`);
   else checkFail(`${localCoderAgentPath} missing`);
+
+  const syncHookScriptPath = join(grokDir, "hooks", "check-company-setup.js");
+  const syncHookDefPath = join(grokDir, "hooks", "session-start-company-setup.json");
+  if (existsSync(syncHookScriptPath) && (statSync(syncHookScriptPath).mode & 0o111) !== 0) {
+    const r = sh([process.execPath, syncHookScriptPath], { env: { SKIP_REMOTE_CHECK: "1" } });
+    let ok = false;
+    try { JSON.parse(r.stdout.trim() || "{}"); ok = r.ok; } catch {}
+    if (ok) checkPass(`${syncHookScriptPath} executable and returns valid SessionStart JSON`);
+    else checkFail(`${syncHookScriptPath} failed execution or returned invalid JSON`);
+  } else {
+    checkFail(`${syncHookScriptPath} missing or not executable`);
+  }
+  if (existsSync(syncHookDefPath) && readFileSync(syncHookDefPath, "utf8").includes(`${targetHome}/.grok/hooks/check-company-setup.js`)) {
+    checkPass(`${syncHookDefPath} configured for SessionStart`);
+  } else {
+    checkFail(`${syncHookDefPath} missing or unrendered`);
+  }
 }
 
 function configureSshClientPeer(targetHost, apex, targetUser, team, forwardOmlx, omlxPort, controlPersist) {

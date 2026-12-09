@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/bun __HOME__/.grok/hooks/check-company-setup.js",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}
