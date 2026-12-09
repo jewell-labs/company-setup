@@ -1,0 +1,136 @@
+# Deterministic Grok Build configuration managed by jewell-labs/company-setup.
+# Works identically across personal and company accounts and across both
+# the always-on Mac Studio host (loopback 127.0.0.1:8000) and client Macs
+# (via SSH LocalForward 127.0.0.1:8000 over Cloudflare Access short-lived SSH certs).
+
+[cli]
+channel = "unified"
+installer = "internal"
+
+[cli.channels.unified]
+binary = "agent-host"
+
+[[cli.channels.unified.sources]]
+url = "https://x.ai/cli/unified"
+auth = "anonymous"
+
+[[cli.channels.unified.sources]]
+url = "https://storage.googleapis.com/grok-build-public-artifacts/cli/unified"
+auth = "anonymous"
+
+# ---------------------------------------------------------------------------
+# Strict determinism: disable remote managed MCPs, console managed_config
+# drift, and external Cursor/Claude compat discovery so only this .grok/
+# directory governs tools, skills, rules, hooks, and MCP servers.
+# ---------------------------------------------------------------------------
+[managed_mcps]
+enabled = false
+gateway_tools_enabled = false
+allow_external_auth = false
+
+[features]
+managed_config = false
+subagent_model_inheritance = false
+
+[compat.cursor]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+sessions = false
+
+[compat.claude]
+skills = false
+rules = false
+agents = false
+mcps = false
+hooks = false
+sessions = false
+
+[compat.codex]
+sessions = false
+
+# ---------------------------------------------------------------------------
+# Models: keep cloud Auto/frontier for primary orchestration while routing
+# helper slots and delegated coding workers to free local oMLX models.
+# ---------------------------------------------------------------------------
+[models]
+default = "default"
+session_summary = "omlx-granite-micro"
+prompt_suggestion = "omlx-qwen3-0.6b"
+image_description = "omlx-qwen3.5-9b"
+inference_idle_timeout_secs = 600
+
+[model_providers.omlx]
+base_url = "http://127.0.0.1:8000/v1"
+api_backend = "chat_completions"
+api_key = "cf-access"
+
+[model."omlx-qwen3-0.6b"]
+model = "Qwen3-0.6B-4bit"
+model_provider = "omlx"
+name = "Qwen3 0.6B (oMLX)"
+description = "Tiny local smoke / prompt-suggestion model"
+context_window = 40960
+max_completion_tokens = 8192
+temperature = 0.7
+use_concise = true
+
+[model.omlx-granite-micro]
+model = "granite-4.0-h-micro-4bit"
+model_provider = "omlx"
+name = "Granite 4.0 H Micro (oMLX)"
+description = "Fast local coding / summary model"
+context_window = 131072
+max_completion_tokens = 8192
+temperature = 0.7
+use_concise = true
+
+[model."omlx-llama-3.2-3b"]
+model = "Llama-3.2-3B-Instruct-4bit"
+model_provider = "omlx"
+name = "Llama 3.2 3B (oMLX)"
+description = "Small general local instruct model"
+context_window = 131072
+max_completion_tokens = 8192
+temperature = 0.7
+use_concise = true
+
+[model."omlx-qwen3.5-9b"]
+model = "Qwen3.5-9B-4bit"
+model_provider = "omlx"
+name = "Qwen3.5 9B (oMLX)"
+description = "Primary local coding / vision-capable model"
+context_window = 262144
+max_completion_tokens = 16384
+temperature = 0.7
+use_concise = true
+
+# ---------------------------------------------------------------------------
+# Local oMLX MCP server (stdio for Grok Build; also supports --http for
+# remote openai/mcpfs mounts). setup.sh renders __HOME__ on install.
+# ---------------------------------------------------------------------------
+[mcp_servers.omlx-local]
+command = "/usr/bin/python3"
+args = ["__HOME__/.grok/mcp/omlx-local-mcp.py"]
+enabled = true
+startup_timeout_sec = 15
+tool_timeout_sec = 300
+
+# ---------------------------------------------------------------------------
+# UI & session preferences
+# ---------------------------------------------------------------------------
+[ui]
+permission_mode = "always-approve"
+tool_call_density = "detailed"
+turn_token_count = false
+combine_queued_prompts = false
+follow_up_behavior = "steer"
+compact_mode = true
+
+[toolset.ask_user_question]
+timeout_enabled = false
+
+[memory_v2]
+enabled = false

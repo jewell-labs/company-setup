@@ -72,9 +72,12 @@ Usage:
 
 Modes:
   host      Configure an always-on macOS host (Cloudflare Tunnel/Access/SSH CA,
-            system LaunchDaemons, pmset, portless, oMLX, certs-only sshd) and verify.
+            system LaunchDaemons, pmset, portless, oMLX, certs-only sshd,
+            deterministic ~/.grok) and verify.
   client    Configure a client Mac (~/.ssh/config for short-lived Cloudflare Access
-            SSH certs, cloudflared, logout helper) and verify.
+            SSH certs + oMLX LocalForward, cloudflared, deterministic ~/.grok) and verify.
+  grok      Install/sync deterministic ~/.grok (config.toml, omlx-local MCP,
+            local-first-coding skill) and verify.
   verify    Read-only end-to-end verification for a host or client.
 
 Common options:
@@ -459,6 +462,138 @@ print_summary() {
 }
 
 # ---------------------------------------------------------------------------
+# DETERMINISTIC GROK BUILD CONFIG & OMLX-LOCAL MCP
+# ---------------------------------------------------------------------------
+install_grok_config() {
+  local _target_home="${1:-$HOME}"
+  local _grok_dir="${_target_home}/.grok"
+  local _mcp_dir="${_grok_dir}/mcp"
+  local _skill_dir="${_grok_dir}/skills/local-first-coding"
+
+  section "Installing deterministic Grok Build config (${_grok_dir})"
+  mkdir -p "$_mcp_dir" "$_skill_dir"
+
+  local _cfg_tpl="$WORK_DIR/grok-config.toml"
+  local _mcp_src="$WORK_DIR/omlx-local-mcp.py"
+  local _skill_src="$WORK_DIR/local-first-coding.md"
+
+  fetch_asset ".grok/config.toml" "$_cfg_tpl" || die "Failed to fetch .grok/config.toml"
+  fetch_asset ".grok/mcp/omlx-local-mcp.py" "$_mcp_src" || die "Failed to fetch .grok/mcp/omlx-local-mcp.py"
+  fetch_asset ".grok/skills/local-first-coding/SKILL.md" "$_skill_src" || die "Failed to fetch .grok/skills/local-first-coding/SKILL.md"
+
+  local _rendered="$WORK_DIR/grok-config.rendered.toml"
+  python3 - "$_cfg_tpl" "$_rendered" "$_target_home" "$OMLX_PORT" <<'PY'
+import sys
+from pathlib import Path
+src, dst, home, port = sys.argv[1:5]
+text = Path(src).read_text().replace("__HOME__", home)
+if port and port != "8000":
+    text = text.replace("http://127.0.0.1:8000/v1", f"http://127.0.0.1:{port}/v1")
+Path(dst).write_text(text)
+PY
+
+  if [ -f "${_grok_dir}/config.toml" ] && ! cmp -s "$_rendered" "${_grok_dir}/config.toml"; then
+    local _bak="${_grok_dir}/config.toml.bak-$(date +%Y%m%d-%H%M%S)"
+    cp "${_grok_dir}/config.toml" "$_bak"
+    say "Backed up existing ${_grok_dir}/config.toml to ${_bak}"
+  fi
+  cp "$_rendered" "${_grok_dir}/config.toml"
+  chmod 600 "${_grok_dir}/config.toml"
+
+  cp "$_mcp_src" "${_mcp_dir}/omlx-local-mcp.py"
+  chmod 755 "${_mcp_dir}/omlx-local-mcp.py"
+
+  cp "$_skill_src" "${_skill_dir}/SKILL.md"
+  chmod 644 "${_skill_dir}/SKILL.md"
+
+  say "Installed deterministic ~/.grok/config.toml, omlx-local MCP, and local-first-coding skill."
+}
+
+verify_grok_config() {
+  local _target_home="${1:-$HOME}"
+  local _grok_dir="${_target_home}/.grok"
+  local _cfg="${_grok_dir}/config.toml"
+  local _mcp="${_grok_dir}/mcp/omlx-local-mcp.py"
+  local _skill="${_grok_dir}/skills/local-first-coding/SKILL.md"
+
+  if [ -f "$_cfg" ]; then
+    if python3 - "$_cfg" "$_target_home" <<'PY'
+import sys
+from pathlib import Path
+text = Path(sys.argv[1]).read_text()
+home = sys.argv[2]
+required = [
+    "[managed_mcps]",
+    "enabled = false",
+    "gateway_tools_enabled = false",
+    "managed_config = false",
+    "[compat.cursor]",
+    "[compat.claude]",
+    "[model_providers.omlx]",
+    "[mcp_servers.omlx-local]",
+    f"{home}/.grok/mcp/omlx-local-mcp.py",
+]
+missing = [r for r in required if r not in text]
+sys.exit(0 if not missing else 1)
+PY
+    then
+      check_pass "${_cfg} enforces deterministic lockdown + oMLX provider + omlx-local MCP"
+    else
+      check_fail "${_cfg} missing required deterministic lockdown or omlx-local MCP entries"
+    fi
+  else
+    check_fail "${_cfg} missing"
+  fi
+
+  if [ -x "$_mcp" ]; then
+    if python3 - "$_mcp" "$OMLX_PORT" <<'PY'
+import json, os, subprocess, sys
+mcp_path, port = sys.argv[1:3]
+env = os.environ.copy()
+env["OMLX_BASE_URL"] = f"http://127.0.0.1:{port}"
+proc = subprocess.Popen(
+    ["/usr/bin/python3", mcp_path],
+    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env
+)
+try:
+    def rpc(req):
+        proc.stdin.write(json.dumps(req) + "\n")
+        proc.stdin.flush()
+        return json.loads(proc.stdout.readline())
+    r1 = rpc({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}})
+    assert r1["result"]["serverInfo"]["name"] == "omlx-local"
+    r2 = rpc({"jsonrpc":"2.0","id":2,"method":"tools/list"})
+    names = [t["name"] for t in r2["result"]["tools"]]
+    assert "list_local_models" in names and "run_local_coder" in names
+finally:
+    proc.terminate()
+    proc.wait(timeout=5)
+PY
+    then
+      check_pass "${_mcp} passes MCP JSON-RPC initialize & tools/list handshake"
+    else
+      check_fail "${_mcp} failed MCP JSON-RPC handshake"
+    fi
+  else
+    check_fail "${_mcp} missing or not executable"
+  fi
+
+  if [ -f "$_skill" ]; then
+    check_pass "${_skill} present"
+  else
+    check_fail "${_skill} missing"
+  fi
+}
+
+run_grok_setup() {
+  validate_uint "--omlx-port" "$OMLX_PORT"
+  install_grok_config "$HOME"
+  section "Verifying deterministic Grok Build setup"
+  verify_grok_config "$HOME"
+  print_summary
+}
+
+# ---------------------------------------------------------------------------
 # HOST SETUP
 # ---------------------------------------------------------------------------
 run_host_setup() {
@@ -829,6 +964,8 @@ PY
     done
   fi
 
+  install_grok_config "$_home"
+
   section "Running post-setup host verification"
   WITH_SUDO="1"
   run_host_verify
@@ -1160,6 +1297,9 @@ PY
     check_skip "Cloudflare API control-plane check (pass --account-id with unlocked Keychain '${COMPANY}-cf-admin' or CF_API_TOKEN to include)"
   fi
 
+  section "6. Deterministic Grok Build & oMLX MCP"
+  verify_grok_config "$_home"
+
   print_summary
 }
 
@@ -1190,13 +1330,13 @@ run_client_setup() {
   mkdir -p "$_ssh_dir"
   chmod 700 "$_ssh_dir"
 
-  section "Updating ~/.ssh/config for short-lived Cloudflare Access SSH certs"
-  python3 - "$_ssh_cfg" "$HOST_NAME" "$_fqdn" "$SSH_USER" "$_cfd" <<'PY'
+  section "Updating ~/.ssh/config for short-lived Cloudflare Access SSH certs + oMLX LocalForward"
+  python3 - "$_ssh_cfg" "$HOST_NAME" "$_fqdn" "$SSH_USER" "$_cfd" "$OMLX_PORT" <<'PY'
 import datetime, re, subprocess, sys
 from pathlib import Path
 
 cfg_path = Path(sys.argv[1])
-host, fqdn, user, cfd = sys.argv[2:6]
+host, fqdn, user, cfd, omlx_port = sys.argv[2:7]
 
 start_marker = f"# >>> company-setup:{host} >>>"
 end_marker = f"# <<< company-setup:{host} <<<"
@@ -1212,6 +1352,10 @@ kex_line = f"KexAlgorithms ^{','.join(pq_algs)}" if pq_algs else ""
 block = f"""{start_marker}
 Host {host}
   HostName {fqdn}
+  LocalForward 127.0.0.1:{omlx_port} 127.0.0.1:{omlx_port}
+  ControlMaster auto
+  ControlPath ~/.ssh/cm-%r@%h:%p
+  ControlPersist 10m
 
 Match host {fqdn} exec "{cfd} access ssh-gen --hostname %h"
   User {user}
@@ -1317,6 +1461,8 @@ echo "Logged out of Access for ${_fqdn}. Next ssh ${HOST_NAME} will open a brows
 EOF
   chmod 755 "$HOME/.local/bin/${HOST_NAME}-ssh-logout"
 
+  install_grok_config "$HOME"
+
   section "Running post-setup client verification"
   run_client_verify
 }
@@ -1346,29 +1492,30 @@ run_client_verify() {
   fi
 
   # Validate ~/.ssh/config statically so logged-out clients or --skip-ssh-test never hang on `Match ... exec`
-  if python3 - "$HOME/.ssh/config" "$HOST_NAME" "$SSH_USER" "$_fqdn" <<'PY'
+  if python3 - "$HOME/.ssh/config" "$HOST_NAME" "$SSH_USER" "$_fqdn" "$OMLX_PORT" <<'PY'
 import re, sys
 from pathlib import Path
 
-cfg_path, host, user, fqdn = sys.argv[1:5]
+cfg_path, host, user, fqdn, omlx_port = sys.argv[1:6]
 p = Path(cfg_path)
 if not p.exists():
     sys.exit(1)
 text = p.read_text()
-# Check Host <host> -> HostName <fqdn> and Match host <fqdn> exec ... ssh-gen with User, ProxyCommand, IdentityFile, CertificateFile, IdentitiesOnly
+# Check Host <host> -> HostName <fqdn> + LocalForward and Match host <fqdn> exec ... ssh-gen
 has_host = bool(re.search(rf"(?im)^\s*Host\s+.*\b{re.escape(host)}\b", text))
 has_hostname = bool(re.search(rf"(?im)^\s*HostName\s+{re.escape(fqdn)}\s*$", text))
+has_fwd = bool(re.search(rf"(?im)^\s*LocalForward\s+127\.0\.0\.1:{re.escape(omlx_port)}\s+127\.0\.0\.1:{re.escape(omlx_port)}\s*$", text))
 has_match = bool(re.search(rf"(?im)^\s*Match\s+host\s+[^\n]*\b{re.escape(fqdn)}\b[^\n]*exec\s+.*access\s+ssh-gen", text))
 has_user = bool(re.search(rf"(?im)^\s*User\s+{re.escape(user)}\s*$", text))
 has_proxy = bool(re.search(r"(?im)^\s*ProxyCommand\s+.*cloudflared.*access\s+ssh", text))
 has_cert = bool(re.search(rf"(?im)^\s*CertificateFile\s+.*{re.escape(fqdn)}-cf_key-cert\.pub\s*$", text))
 has_id_only = bool(re.search(r"(?im)^\s*IdentitiesOnly\s+yes\s*$", text))
-sys.exit(0 if all([has_host, has_hostname, has_match, has_user, has_proxy, has_cert, has_id_only]) else 1)
+sys.exit(0 if all([has_host, has_hostname, has_fwd, has_match, has_user, has_proxy, has_cert, has_id_only]) else 1)
 PY
   then
-    check_pass "~/.ssh/config defines Cloudflare Access short-lived cert config for ${HOST_NAME} (${_fqdn})"
+    check_pass "~/.ssh/config defines Cloudflare Access short-lived cert + oMLX LocalForward (${OMLX_PORT}) for ${HOST_NAME} (${_fqdn})"
   else
-    check_fail "~/.ssh/config missing expected Cloudflare Access short-lived cert entries for ${HOST_NAME}"
+    check_fail "~/.ssh/config missing expected Cloudflare Access short-lived cert or LocalForward entries for ${HOST_NAME}"
   fi
 
   section "2. DNS & Live Short-Lived Cert Login"
@@ -1417,6 +1564,9 @@ PY
     fi
   fi
 
+  section "3. Deterministic Grok Build & oMLX MCP"
+  verify_grok_config "$HOME"
+
   print_summary
 }
 
@@ -1441,7 +1591,7 @@ while [ $# -gt 0 ]; do
   esac
 
   case "$_arg" in
-    host|client|verify)
+    host|client|grok|verify)
       if [ -z "$MODE" ]; then
         MODE="$_arg"
       else
@@ -1502,6 +1652,9 @@ case "$MODE" in
     ;;
   client)
     run_client_setup
+    ;;
+  grok)
+    run_grok_setup
     ;;
   verify)
     if [ -z "$ROLE" ]; then
