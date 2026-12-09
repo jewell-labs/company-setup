@@ -1,0 +1,233 @@
+[meta]
+schema_version = "1.0"
+repo = "jewell-labs/company-setup"
+ref = "main"
+description = "Single source of truth for jewell-labs/company-setup. All variables use structured tables (value, description, options, recommended) with zero comments. Put machine-specific secrets or private IDs in gitignored config.local.toml or pass CLI flags."
+
+[company.slug]
+value = "jewell-labs"
+description = "Short DNS-safe company identifier used in LaunchDaemon labels (com.<slug>.*), macOS Keychain service names (<slug>-cf-admin), and ~/.config/<slug>/ paths."
+options = ["Lowercase alphanumeric slug with hyphens (e.g. 'acme', 'jewell-labs')"]
+recommended = "Match your GitHub organization and Cloudflare Zero Trust team slug so every label, Keychain entry, and path aligns."
+
+[company.apex]
+value = "jewell-labs.com"
+description = "Root Cloudflare DNS zone domain that hosts SSH and oMLX subdomains."
+options = ["Valid apex domain managed in Cloudflare DNS (e.g. 'acme.com')"]
+recommended = "Use a dedicated domain on Cloudflare DNS with Proxied (orange-cloud) CNAME records pointing to your Cloudflare Tunnel."
+
+[company.team]
+value = "jewell-labs"
+description = "Cloudflare Zero Trust team subdomain (<team>.cloudflareaccess.com) used for Access SSO login and logout helpers."
+options = ["Your Cloudflare Zero Trust team name from Zero Trust -> Settings -> Custom Pages"]
+recommended = "Keep identical to company.slug unless your Cloudflare Zero Trust team slug differs."
+
+[company.account_id]
+value = ""
+description = "32-character Cloudflare Account ID required for provisioning tunnels, Access apps, and SSH CAs, and optional for API control-plane verification."
+options = ["32-char hex string from Cloudflare Dashboard -> Account Home, or empty to prompt / read from config.local.toml or ACCOUNT_ID env"]
+recommended = "Leave blank in public repos and set in gitignored config.local.toml, ACCOUNT_ID env var, or --account-id flag."
+
+[company.allowed_emails]
+value = []
+description = "Explicit list of user email addresses permitted through Cloudflare Access SSH and oMLX policies."
+options = ["Array of email strings (e.g. ['alice@acme.com']), or empty to prompt / read from config.local.toml or --emails"]
+recommended = "List exact owner/admin emails in config.local.toml or pass --emails at setup time; avoid committing personal emails to public repos."
+
+[company.allowed_email_domain]
+value = "jewell-labs.com"
+description = "Email domain allowed by Cloudflare Access policies in addition to explicit allowed_emails."
+options = ["Valid email domain string (defaults to company.apex)"]
+recommended = "Set to your company Google Workspace / IdP domain so any team member on that domain inherits access automatically."
+
+[company.session_duration]
+value = "720h"
+description = "Cloudflare Access application session lifetime before browser SSO re-authentication is required."
+options = ["Cloudflare duration string: '24h', '168h' (7d), '720h' (30d)"]
+recommended = "Use '720h' (30 days) for developer workstations; short-lived SSH certs still expire every 4 minutes and re-mint silently from the cached JWT."
+
+[host.name]
+value = "studio"
+description = "Short hostname of the always-on Mac host, used as the SSH alias (ssh <name>) and FQDN (<name>.<apex>)."
+options = ["Lowercase DNS label (e.g. 'studio', 'mac-mini', 'build-01')"]
+recommended = "Use a short memorable role name like 'studio' rather than a long macOS LocalHostName."
+
+[host.user]
+value = "studio"
+description = "Local macOS service account that owns the tunnel, oMLX, and SSH login on the host."
+options = ["Existing local macOS username (default: current user)"]
+recommended = "Use a dedicated non-personal service user (e.g. 'studio') on always-on Apple Silicon hosts."
+
+[host.group]
+value = "staff"
+description = "Primary macOS group for host.user in system LaunchDaemons."
+options = ["Valid macOS group name (default: 'staff')"]
+recommended = "Keep 'staff' on standard macOS installations."
+
+[host.wired_mb]
+value = 0
+description = "Apple Silicon sysctl iogpu.wired_limit_mb value applied at boot via LaunchDaemon so MLX/oMLX can allocate unified memory reliably."
+options = ["0 (auto-compute ~80% of physical RAM, capped safely) or explicit integer MB (e.g. 29696 on 36 GB, 52428 on 64 GB)"]
+recommended = "Set to 0 for automatic ~80% sizing across machines, or pin an explicit MB ceiling if sharing RAM with heavy desktop apps."
+
+[host.keep_authorized_keys]
+value = false
+description = "Controls whether static keys in ~/.ssh/authorized_keys are preserved during host setup."
+options = [false, true]
+recommended = "Keep false. Enforcing AuthorizedKeysFile none + empty authorized_keys eliminates static SSH key sprawl in favor of 4-minute Cloudflare Access certs."
+
+[host.power_profile]
+value = "always-on"
+description = "Power management policy applied to the host via pmset and com.<company>.keepawake."
+options = ["always-on (sleep=0, disksleep=0, standby=0, powernap=0, autorestart=1, womp=1, tcpkeepalive=1)", "laptop-safe (do not modify pmset)"]
+recommended = "Use 'always-on' for Mac Studio / Mac mini servers; client --bidirectional automatically uses 'laptop-safe'."
+
+[omlx.enabled]
+value = true
+description = "Whether to provision and verify the local oMLX Apple Silicon inference server on the host."
+options = [true, false]
+recommended = "Keep true on Apple Silicon hosts to serve free local models (Qwen3.5-9B, Granite, Llama) for Grok Build and web chat."
+
+[omlx.subdomain]
+value = "omlx"
+description = "Subdomain exposed via Cloudflare Tunnel + Access (<subdomain>.<apex>) and local portless (https://<subdomain>.localhost)."
+options = ["Lowercase DNS label (e.g. 'omlx', 'llm')"]
+recommended = "Use 'omlx' so both https://omlx.<apex> and https://omlx.localhost match cleanly."
+
+[omlx.port]
+value = 8000
+description = "Loopback TCP port (127.0.0.1:<port>) where oMLX listens on the host and where client SSH LocalForward binds."
+options = ["Integer TCP port 1024-65535 (default: 8000)"]
+recommended = "Keep 8000 so .grok/config.toml and SSH LocalForward match identically on every host and client Mac."
+
+[omlx.api_key_sentinel]
+value = "cf-access"
+description = "Non-secret sentinel bearer string placed in ~/.omlx/settings.json and ~/.grok/config.toml so web UI and Grok Build never prompt for a local API key while Cloudflare Access enforces real auth."
+options = ["Any non-empty string (e.g. 'cf-access')"]
+recommended = "Keep 'cf-access' since oMLX is strictly bound to 127.0.0.1 and protected remotely by Cloudflare Access."
+
+[omlx.force_config]
+value = false
+description = "Overwrite an existing ~/.omlx/settings.json with the repo template during host setup."
+options = [false, true]
+recommended = "Keep false for normal idempotent runs; pass --force-omlx-config only when resetting drifted oMLX settings."
+
+[omlx.forward_on_clients]
+value = true
+description = "Add LocalForward 127.0.0.1:<port> 127.0.0.1:<port> and ControlMaster multiplexing to client ~/.ssh/config Host blocks."
+options = [true, false]
+recommended = "Keep true on laptops connecting to the oMLX host so Grok Build reaches oMLX over the exact same Cloudflare Access SSH cert. Disable (--no-forward-omlx) when the host itself connects outbound to a laptop peer."
+
+[client.target_host]
+value = "studio"
+description = "Default target host short name configured by `client` mode in ~/.ssh/config."
+options = ["Lowercase DNS label matching a provisioned host (e.g. 'studio')"]
+recommended = "Set to your primary always-on Mac Studio host name."
+
+[client.target_user]
+value = "studio"
+description = "SSH username on client.target_host."
+options = ["Valid macOS username on target host"]
+recommended = "Match host.user."
+
+[client.bidirectional]
+value = false
+description = "When true (or --bidirectional), client setup also provisions laptop-safe inbound Cloudflare Access SSH CA + tunnel LaunchDaemon so peers (e.g. studio) can SSH back into this Mac."
+options = [false, true]
+recommended = "Enable via --bidirectional on developer laptops you want studio or other peers to SSH into; never touches pmset, FileVault, portless, or oMLX."
+
+[client.local_host]
+value = ""
+description = "Inbound subdomain label for this Mac when client.bidirectional is enabled (<local_host>.<apex>)."
+options = ["Lowercase DNS label (e.g. 'mbp'), or empty to derive from local macOS hostname"]
+recommended = "Pass --local-host mbp (short and clean) rather than a long default macOS LocalHostName."
+
+[client.local_user]
+value = ""
+description = "Local macOS SSH username for inbound connections when client.bidirectional is enabled."
+options = ["Existing local macOS username, or empty for current user"]
+recommended = "Leave empty to use the current macOS login user automatically."
+
+[client.local_group]
+value = "staff"
+description = "Primary macOS group for client.local_user in the inbound tunnel LaunchDaemon."
+options = ["Valid macOS group name (default: 'staff')"]
+recommended = "Keep 'staff' on macOS."
+
+[client.control_persist]
+value = "10m"
+description = "OpenSSH ControlPersist duration for multiplexed client connections carrying LocalForward."
+options = ["OpenSSH duration: '5m', '10m', '30m', 'yes'"]
+recommended = "Use '10m' so repeated ssh commands and oMLX LocalForward stay warm with zero handshake latency."
+
+[client.peers]
+value = []
+description = "Optional list of peer specs ('host' or 'host:user') that host setup automatically registers as outbound SSH targets (without oMLX LocalForward)."
+options = ["Array of 'host' or 'host:user' strings (e.g. ['mbp:mbp'])"]
+recommended = "List laptop peers here (or pass --peer mbp:mbp) so your studio host can SSH back into every bidirectional peer out of the box."
+
+[grok.install_deterministic_config]
+value = true
+description = "Install repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.py, and ~/.grok/skills/local-first-coding/SKILL.md during host, client, and grok modes."
+options = [true, false]
+recommended = "Keep true so Grok Build behaves identically across personal and company accounts on every Mac."
+
+[grok.default_model]
+value = "default"
+description = "Default model for interactive Grok Build sessions."
+options = ["'default' (Auto cloud router)", "'grok-4.6'", "'omlx-qwen3.5-9b'", "Any configured model ID"]
+recommended = "Use 'default' (Auto) as the cloud orchestrator and let the local-first-coding skill + omlx-local MCP offload routine coding to free local oMLX models."
+
+[grok.session_summary_model]
+value = "omlx-granite-micro"
+description = "Model assigned to [models] session_summary for session titles and summaries."
+options = ["'omlx-granite-micro'", "'omlx-llama-3.2-3b'", "'omlx-qwen3.5-9b'", "Any cloud model ID"]
+recommended = "Use 'omlx-granite-micro' for fast, free local summaries."
+
+[grok.prompt_suggestion_model]
+value = "omlx-qwen3-0.6b"
+description = "Model assigned to [models] prompt_suggestion for next-prompt ghost text."
+options = ["'omlx-qwen3-0.6b'", "'omlx-granite-micro'", "Any model ID"]
+recommended = "Use 'omlx-qwen3-0.6b' for near-instant local ghost-text suggestions."
+
+[grok.image_description_model]
+value = "omlx-qwen3.5-9b"
+description = "Vision-capable model assigned to [models] image_description for transcribing attached images."
+options = ["'omlx-qwen3.5-9b' (local VLM)", "Any vision-capable cloud model ID"]
+recommended = "Use 'omlx-qwen3.5-9b' since it is a native local VLM with a 262k context window."
+
+[grok.inference_idle_timeout_secs]
+value = 600
+description = "Global streaming inference idle timeout in seconds written to [models] in ~/.grok/config.toml."
+options = ["Integer seconds (60-1800, recommended: 600)"]
+recommended = "Use 600 so cold model loads and initial uncached ~18k-token system-prompt prefills on local oMLX never time out before SSD prefix caching kicks in."
+
+[grok.lockdown_managed_mcps]
+value = true
+description = "Disable account-hosted managed MCPs and console managed_config drift in ~/.grok/config.toml."
+options = [true, false]
+recommended = "Keep true for deterministic tool availability across personal and company Grok Build accounts."
+
+[grok.lockdown_compat]
+value = true
+description = "Disable Cursor, Claude, and Codex compat discovery in ~/.grok/config.toml so only ~/.grok/ governs skills, rules, hooks, and MCP servers."
+options = [true, false]
+recommended = "Keep true for 100% deterministic behavior; set false only if you intentionally want ~/.cursor/ or ~/.claude/ files loaded."
+
+[verify.with_sudo]
+value = false
+description = "Prompt for sudo during read-only verify mode to include live `sudo sshd -T` effective-config inspection."
+options = [false, true]
+recommended = "Keep false for passwordless CI/quick checks; pass --with-sudo when auditing live sshd directives."
+
+[verify.skip_ssh_test]
+value = false
+description = "Skip the live `ssh <target>` login check during client verification."
+options = [false, true]
+recommended = "Keep false so verification proves short-lived Cloudflare Access certs actually authenticate end-to-end."
+
+[verify.non_interactive]
+value = false
+description = "Fail immediately instead of prompting on /dev/tty when required inputs or tokens are missing."
+options = [false, true]
+recommended = "Keep false for interactive setup; pass --non-interactive in automated scripts."

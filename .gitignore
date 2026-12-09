@@ -8,6 +8,7 @@ __pycache__/
 *.py[cod]
 
 # Secrets, tokens & runtime host state (never commit)
+config.local.toml
 .env
 .env.*
 *.token
