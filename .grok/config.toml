@@ -37,6 +37,137 @@ type = "command"
 command = "__HOME__/.grok/statusline.sh"
 refresh_interval = 2
 
+[permission]
+allow = [
+  # Bun + JS runtime & tooling (primary stack)
+  "Bash(bun *)",
+  "Bash(bunx *)",
+  "Bash(node --version)",
+
+  # Git: full local worktree, branch, rebase, commit, and feature-branch push workflow
+  "Bash(git status*)",
+  "Bash(git diff*)",
+  "Bash(git log*)",
+  "Bash(git show*)",
+  "Bash(git branch*)",
+  "Bash(git rev-parse*)",
+  "Bash(git ls-files*)",
+  "Bash(git remote -v*)",
+  "Bash(git remote get-url*)",
+  "Bash(git merge-base*)",
+  "Bash(git config --get*)",
+  "Bash(git config --list*)",
+  "Bash(git worktree *)",
+  "Bash(git fetch*)",
+  "Bash(git pull*)",
+  "Bash(git checkout *)",
+  "Bash(git switch *)",
+  "Bash(git add *)",
+  "Bash(git commit *)",
+  "Bash(git rebase *)",
+  "Bash(git cherry-pick *)",
+  "Bash(git stash*)",
+  "Bash(git push *)",
+
+  # GitHub CLI: read PRs/issues/CI, create/update/comment/review PRs
+  "Bash(gh pr list*)",
+  "Bash(gh pr view*)",
+  "Bash(gh pr diff*)",
+  "Bash(gh pr status*)",
+  "Bash(gh pr checks*)",
+  "Bash(gh pr create*)",
+  "Bash(gh pr edit*)",
+  "Bash(gh pr comment*)",
+  "Bash(gh pr review*)",
+  "Bash(gh pr ready*)",
+  "Bash(gh issue list*)",
+  "Bash(gh issue view*)",
+  "Bash(gh issue comment*)",
+  "Bash(gh repo view*)",
+  "Bash(gh run list*)",
+  "Bash(gh run view*)",
+  "Bash(gh auth status*)",
+
+  # Local infra & read-only diagnostics
+  "Bash(grok --version)",
+  "Bash(grok inspect*)",
+  "Bash(cloudflared --version)",
+  "Bash(portless --version)",
+  "Bash(curl -s* http://127.0.0.1:8000/*)",
+  "Bash(ls *)",
+  "Bash(pwd)",
+  "Bash(which *)",
+  "Bash(wc *)",
+  "Bash(stat *)",
+  "Bash(chmod +x *)",
+]
+
+ask = [
+  # Pushing directly to main/master (agents should normally push feature/PR branches)
+  "Bash(git push origin main*)",
+  "Bash(git push origin master*)",
+  "Bash(git push * main*)",
+  "Bash(git push * master*)",
+
+  # High-impact PR / repo / system actions
+  "Bash(gh pr merge*)",
+  "Bash(gh pr close*)",
+  "Bash(gh release *)",
+  "Bash(git reset *)",
+  "Bash(git tag *)",
+  "Bash(brew install *)",
+  "Bash(brew upgrade *)",
+  "Bash(brew uninstall *)",
+  "Bash(npm install -g *)",
+  "Bash(launchctl *)",
+  "Bash(ssh *)",
+  "Bash(scp *)",
+  "Bash(rsync *)",
+  "Bash(rm *)",
+  "Bash(sudo *)",
+]
+
+deny = [
+  # Enforce Bun + JS only (no Python/uv/pip)
+  "Bash(python *)",
+  "Bash(python3 *)",
+  "Bash(/usr/bin/python3 *)",
+  "Bash(uv *)",
+  "Bash(pip *)",
+  "Bash(pip3 *)",
+  "Bash(pipx *)",
+  "Bash(poetry *)",
+
+  # Destructive Git (use --force-with-lease on feature branches instead of --force / -f)
+  "Bash(git push --force *)",
+  "Bash(git push --force)",
+  "Bash(git push -f *)",
+  "Bash(git push -f)",
+  "Bash(git push * --force *)",
+  "Bash(git push * --force)",
+  "Bash(git push * -f *)",
+  "Bash(git push * -f)",
+  "Bash(git reset --hard*)",
+  "Bash(git clean -fd*)",
+  "Bash(git branch -D *)",
+  "Bash(gh repo delete*)",
+
+  # Destructive / remote-pipe shell
+  "Bash(rm -rf /*)",
+  "Bash(rm -rf ~*)",
+  "Bash(sudo rm -rf *)",
+  "Bash(curl * | sh*)",
+  "Bash(curl * | bash*)",
+  "Bash(wget * | sh*)",
+
+  # Private keys & auth secrets
+  "Read(~/.ssh/*_ed25519)",
+  "Read(~/.ssh/*_rsa)",
+  "Read(~/.grok/auth*.json)",
+  "Read(~/.grok/mcp_credentials.json)",
+  "Read(~/.omlx/api-key)",
+]
+
 [compat.cursor]
 skills = false
 rules = false

@@ -385,6 +385,8 @@ async function installGrokConfig(targetHome, cfg) {
   const versionsSrc = join(WORK_DIR, "versions.json");
   const hookScriptSrc = join(WORK_DIR, "check-versions.js");
   const hookDefSrc = join(WORK_DIR, "session-start-versions.json");
+  const repoHookScriptSrc = join(WORK_DIR, "repo-context.js");
+  const repoHookDefSrc = join(WORK_DIR, "session-start-repo-context.json");
   const statuslineSrc = join(WORK_DIR, "statusline.sh");
   const statusStateShSrc = join(WORK_DIR, "statusline-state.sh");
   const statusStateJsonSrc = join(WORK_DIR, "statusline-state.json");
@@ -395,6 +397,8 @@ async function installGrokConfig(targetHome, cfg) {
   if (!(await fetchAsset("versions.json", versionsSrc, cfg.repo, cfg.ref))) die("Failed to fetch versions.json");
   if (!(await fetchAsset(".grok/hooks/check-versions.js", hookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/check-versions.js");
   if (!(await fetchAsset(".grok/hooks/session-start-versions.json", hookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-versions.json");
+  if (!(await fetchAsset(".grok/hooks/repo-context.js", repoHookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/repo-context.js");
+  if (!(await fetchAsset(".grok/hooks/session-start-repo-context.json", repoHookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-repo-context.json");
   if (!(await fetchAsset(".grok/statusline.sh", statuslineSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/statusline.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.sh", statusStateShSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.json", statusStateJsonSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.json");
@@ -434,6 +438,15 @@ async function installGrokConfig(targetHome, cfg) {
   const renderedHookDef = readFileSync(hookDefSrc, "utf8").replaceAll("__HOME__", targetHome);
   writeFileSync(dstHookDef, renderedHookDef, "utf8");
   chmodSync(dstHookDef, 0o644);
+
+  const dstRepoHookScript = join(hooksDir, "repo-context.js");
+  copyFileSync(repoHookScriptSrc, dstRepoHookScript);
+  chmodSync(dstRepoHookScript, 0o755);
+
+  const dstRepoHookDef = join(hooksDir, "session-start-repo-context.json");
+  const renderedRepoHookDef = readFileSync(repoHookDefSrc, "utf8").replaceAll("__HOME__", targetHome);
+  writeFileSync(dstRepoHookDef, renderedRepoHookDef, "utf8");
+  chmodSync(dstRepoHookDef, 0o644);
 
   const dstStatusline = join(grokDir, "statusline.sh");
   copyFileSync(statuslineSrc, dstStatusline);
@@ -524,6 +537,23 @@ function verifyGrokConfig(targetHome, omlxPort) {
     checkPass(`${hookDefPath} configured for SessionStart`);
   } else {
     checkFail(`${hookDefPath} missing or unrendered`);
+  }
+
+  const repoHookScriptPath = join(grokDir, "hooks", "repo-context.js");
+  const repoHookDefPath = join(grokDir, "hooks", "session-start-repo-context.json");
+  if (existsSync(repoHookScriptPath) && (statSync(repoHookScriptPath).mode & 0o111) !== 0) {
+    const r = sh([process.execPath, repoHookScriptPath], { env: { SKIP_GH_PR_CHECK: "1" } });
+    let ok = false;
+    try { JSON.parse(r.stdout.trim() || "{}"); ok = r.ok; } catch {}
+    if (ok) checkPass(`${repoHookScriptPath} executable and returns valid SessionStart JSON`);
+    else checkFail(`${repoHookScriptPath} failed execution or returned invalid JSON`);
+  } else {
+    checkFail(`${repoHookScriptPath} missing or not executable`);
+  }
+  if (existsSync(repoHookDefPath) && readFileSync(repoHookDefPath, "utf8").includes(`${targetHome}/.grok/hooks/repo-context.js`)) {
+    checkPass(`${repoHookDefPath} configured for SessionStart`);
+  } else {
+    checkFail(`${repoHookDefPath} missing or unrendered`);
   }
 
   const statuslinePath = join(grokDir, "statusline.sh");
