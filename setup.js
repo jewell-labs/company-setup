@@ -372,18 +372,32 @@ async function installGrokConfig(targetHome, cfg) {
   const grokDir = join(targetHome, ".grok");
   const mcpDir = join(grokDir, "mcp");
   const skillDir = join(grokDir, "skills", "local-first-coding");
+  const hooksDir = join(grokDir, "hooks");
 
   section(`Installing deterministic Grok Build config (${grokDir})`);
   mkdirSync(mcpDir, { recursive: true });
   mkdirSync(skillDir, { recursive: true });
+  mkdirSync(hooksDir, { recursive: true });
 
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
   const mcpSrc = join(WORK_DIR, "omlx-local-mcp.py");
   const skillSrc = join(WORK_DIR, "local-first-coding.md");
+  const versionsSrc = join(WORK_DIR, "versions.json");
+  const hookScriptSrc = join(WORK_DIR, "check-versions.js");
+  const hookDefSrc = join(WORK_DIR, "session-start-versions.json");
+  const statuslineSrc = join(WORK_DIR, "statusline.sh");
+  const statusStateShSrc = join(WORK_DIR, "statusline-state.sh");
+  const statusStateJsonSrc = join(WORK_DIR, "statusline-state.json");
 
   if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
   if (!(await fetchAsset(".grok/mcp/omlx-local-mcp.py", mcpSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/mcp/omlx-local-mcp.py");
   if (!(await fetchAsset(".grok/skills/local-first-coding/SKILL.md", skillSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/skills/local-first-coding/SKILL.md");
+  if (!(await fetchAsset("versions.json", versionsSrc, cfg.repo, cfg.ref))) die("Failed to fetch versions.json");
+  if (!(await fetchAsset(".grok/hooks/check-versions.js", hookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/check-versions.js");
+  if (!(await fetchAsset(".grok/hooks/session-start-versions.json", hookDefSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/session-start-versions.json");
+  if (!(await fetchAsset(".grok/statusline.sh", statuslineSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/statusline.sh");
+  if (!(await fetchAsset(".grok/hooks/statusline-state.sh", statusStateShSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.sh");
+  if (!(await fetchAsset(".grok/hooks/statusline-state.json", statusStateJsonSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.json");
 
   let rendered = readFileSync(cfgTpl, "utf8").replaceAll("__HOME__", targetHome);
   if (cfg.omlxPort !== 8000) {
@@ -408,7 +422,32 @@ async function installGrokConfig(targetHome, cfg) {
   copyFileSync(skillSrc, dstSkill);
   chmodSync(dstSkill, 0o644);
 
-  say("Installed deterministic ~/.grok/config.toml, omlx-local MCP, and local-first-coding skill.");
+  const dstVersions = join(grokDir, "versions.json");
+  copyFileSync(versionsSrc, dstVersions);
+  chmodSync(dstVersions, 0o644);
+
+  const dstHookScript = join(hooksDir, "check-versions.js");
+  copyFileSync(hookScriptSrc, dstHookScript);
+  chmodSync(dstHookScript, 0o755);
+
+  const dstHookDef = join(hooksDir, "session-start-versions.json");
+  const renderedHookDef = readFileSync(hookDefSrc, "utf8").replaceAll("__HOME__", targetHome);
+  writeFileSync(dstHookDef, renderedHookDef, "utf8");
+  chmodSync(dstHookDef, 0o644);
+
+  const dstStatusline = join(grokDir, "statusline.sh");
+  copyFileSync(statuslineSrc, dstStatusline);
+  chmodSync(dstStatusline, 0o755);
+
+  const dstStatusStateSh = join(hooksDir, "statusline-state.sh");
+  copyFileSync(statusStateShSrc, dstStatusStateSh);
+  chmodSync(dstStatusStateSh, 0o755);
+
+  const dstStatusStateJson = join(hooksDir, "statusline-state.json");
+  copyFileSync(statusStateJsonSrc, dstStatusStateJson);
+  chmodSync(dstStatusStateJson, 0o644);
+
+  say("Installed deterministic ~/.grok/config.toml, omlx-local MCP, local-first-coding skill, versions.json, SessionStart version-check hook, and custom statusline.");
 }
 
 function verifyGrokConfig(targetHome, omlxPort) {
@@ -463,6 +502,44 @@ function verifyGrokConfig(targetHome, omlxPort) {
 
   if (existsSync(skillPath)) checkPass(`${skillPath} present`);
   else checkFail(`${skillPath} missing`);
+
+  const versionsPath = join(grokDir, "versions.json");
+  const hookScriptPath = join(grokDir, "hooks", "check-versions.js");
+  const hookDefPath = join(grokDir, "hooks", "session-start-versions.json");
+
+  if (existsSync(versionsPath)) checkPass(`${versionsPath} present`);
+  else checkFail(`${versionsPath} missing`);
+
+  if (existsSync(hookScriptPath) && (statSync(hookScriptPath).mode & 0o111) !== 0) {
+    const r = sh([process.execPath, hookScriptPath], { env: { SKIP_UPSTREAM_CHECK: "1" } });
+    let ok = false;
+    try { JSON.parse(r.stdout.trim() || "{}"); ok = r.ok; } catch {}
+    if (ok) checkPass(`${hookScriptPath} executable and returns valid SessionStart JSON`);
+    else checkFail(`${hookScriptPath} failed execution or returned invalid JSON`);
+  } else {
+    checkFail(`${hookScriptPath} missing or not executable`);
+  }
+
+  if (existsSync(hookDefPath) && readFileSync(hookDefPath, "utf8").includes(`${targetHome}/.grok/hooks/check-versions.js`)) {
+    checkPass(`${hookDefPath} configured for SessionStart`);
+  } else {
+    checkFail(`${hookDefPath} missing or unrendered`);
+  }
+
+  const statuslinePath = join(grokDir, "statusline.sh");
+  const statusStateShPath = join(grokDir, "hooks", "statusline-state.sh");
+  const statusStateJsonPath = join(grokDir, "hooks", "statusline-state.json");
+  if (
+    existsSync(statuslinePath) &&
+    (statSync(statuslinePath).mode & 0o111) !== 0 &&
+    existsSync(statusStateShPath) &&
+    (statSync(statusStateShPath).mode & 0o111) !== 0 &&
+    existsSync(statusStateJsonPath)
+  ) {
+    checkPass(`Custom statusline (${statuslinePath}) + state hook installed`);
+  } else {
+    checkFail(`Custom statusline or state hook missing in ${grokDir}`);
+  }
 }
 
 function configureSshClientPeer(targetHost, apex, targetUser, team, forwardOmlx, omlxPort, controlPersist) {

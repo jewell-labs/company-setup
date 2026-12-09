@@ -1,0 +1,63 @@
+{
+  "schema_version": "1.0",
+  "description": "Single static version lockfile for all jewell-labs/company-setup system packages. Checked on every Grok Build SessionStart hook.",
+  "upstream_check_ttl_hours": 24,
+  "runtime_policy": {
+    "default_runtime": "bun + JavaScript",
+    "system_python": {
+      "path": "/usr/bin/python3",
+      "version": "3.9.6",
+      "policy": "DO NOT USE — macOS system Python is noted for reference only. Write all scripts, tooling, and services in Bun + JS."
+    }
+  },
+  "packages": {
+    "grok": {
+      "pinned": "2.0.15",
+      "command": ["grok", "--version"],
+      "regex": "grok\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upgrade_hint": "grok update"
+    },
+    "bun": {
+      "pinned": "1.4.5",
+      "command": ["bun", "--version"],
+      "regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "github_release", "repo": "oven-sh/bun", "strip_prefix": "bun-v" },
+      "upgrade_hint": "brew upgrade oven-sh/tap/bun || bun upgrade"
+    },
+    "cloudflared": {
+      "pinned": "2026.12.0",
+      "command": ["cloudflared", "--version"],
+      "regex": "version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "github_release", "repo": "cloudflare/cloudflared", "strip_prefix": "" },
+      "upgrade_hint": "brew upgrade cloudflared"
+    },
+    "portless": {
+      "pinned": "0.18.1",
+      "command": ["portless", "--version"],
+      "regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host"],
+      "optional_on_client": true,
+      "upstream": { "type": "npm", "package": "portless" },
+      "upgrade_hint": "npm install -g portless@latest"
+    },
+    "omlx": {
+      "pinned": "0.8.6rc1",
+      "command": ["__HOME__/.omlx/bin/omlx", "--version"],
+      "regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:[a-z0-9._-]+)?)",
+      "required_on": ["host"],
+      "optional_on_client": true,
+      "upgrade_hint": "Update oMLX venv in ~/.omlx"
+    },
+    "node": {
+      "pinned": "26.14.0",
+      "command": ["node", "--version"],
+      "regex": "v?([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "github_release", "repo": "nodejs/node", "strip_prefix": "v" },
+      "upgrade_hint": "brew upgrade node"
+    }
+  }
+}
