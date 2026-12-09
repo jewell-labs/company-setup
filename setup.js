@@ -373,11 +373,13 @@ async function installGrokConfig(targetHome, cfg) {
   const mcpDir = join(grokDir, "mcp");
   const skillDir = join(grokDir, "skills", "local-first-coding");
   const hooksDir = join(grokDir, "hooks");
+  const agentsDir = join(grokDir, "agents");
 
   section(`Installing deterministic Grok Build config (${grokDir})`);
   mkdirSync(mcpDir, { recursive: true });
   mkdirSync(skillDir, { recursive: true });
   mkdirSync(hooksDir, { recursive: true });
+  mkdirSync(agentsDir, { recursive: true });
 
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
   const mcpSrc = join(WORK_DIR, "omlx-local-mcp.js");
@@ -390,6 +392,7 @@ async function installGrokConfig(targetHome, cfg) {
   const statuslineSrc = join(WORK_DIR, "statusline.sh");
   const statusStateShSrc = join(WORK_DIR, "statusline-state.sh");
   const statusStateJsonSrc = join(WORK_DIR, "statusline-state.json");
+  const localCoderAgentSrc = join(WORK_DIR, "local-coder.md");
 
   if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
   if (!(await fetchAsset(".grok/mcp/omlx-local-mcp.js", mcpSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/mcp/omlx-local-mcp.js");
@@ -402,6 +405,7 @@ async function installGrokConfig(targetHome, cfg) {
   if (!(await fetchAsset(".grok/statusline.sh", statuslineSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/statusline.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.sh", statusStateShSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.sh");
   if (!(await fetchAsset(".grok/hooks/statusline-state.json", statusStateJsonSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/statusline-state.json");
+  if (!(await fetchAsset(".grok/agents/local-coder.md", localCoderAgentSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/agents/local-coder.md");
 
   let rendered = readFileSync(cfgTpl, "utf8").replaceAll("__HOME__", targetHome);
   if (cfg.omlxPort !== 8000) {
@@ -459,6 +463,10 @@ async function installGrokConfig(targetHome, cfg) {
   const dstStatusStateJson = join(hooksDir, "statusline-state.json");
   copyFileSync(statusStateJsonSrc, dstStatusStateJson);
   chmodSync(dstStatusStateJson, 0o644);
+
+  const dstLocalCoderAgent = join(agentsDir, "local-coder.md");
+  copyFileSync(localCoderAgentSrc, dstLocalCoderAgent);
+  chmodSync(dstLocalCoderAgent, 0o644);
 
   say("Installed deterministic ~/.grok/config.toml, omlx-local MCP, local-first-coding skill, versions.json, SessionStart version-check hook, and custom statusline.");
 }
@@ -577,6 +585,10 @@ function verifyGrokConfig(targetHome, omlxPort) {
   } else {
     checkFail(`Custom statusline or state hook missing in ${grokDir}`);
   }
+
+  const localCoderAgentPath = join(grokDir, "agents", "local-coder.md");
+  if (existsSync(localCoderAgentPath)) checkPass(`${localCoderAgentPath} present`);
+  else checkFail(`${localCoderAgentPath} missing`);
 }
 
 function configureSshClientPeer(targetHost, apex, targetUser, team, forwardOmlx, omlxPort, controlPersist) {
