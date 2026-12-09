@@ -44,6 +44,7 @@ tunnel.log
 .grok/logs/
 .grok/dashboard/
 .grok/statusline-state/
+.grok/cache/
 .grok/memtrace/
 .grok/memory-v2/
 .grok/*.lock

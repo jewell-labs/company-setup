@@ -380,7 +380,7 @@ async function installGrokConfig(targetHome, cfg) {
   mkdirSync(hooksDir, { recursive: true });
 
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
-  const mcpSrc = join(WORK_DIR, "omlx-local-mcp.py");
+  const mcpSrc = join(WORK_DIR, "omlx-local-mcp.js");
   const skillSrc = join(WORK_DIR, "local-first-coding.md");
   const versionsSrc = join(WORK_DIR, "versions.json");
   const hookScriptSrc = join(WORK_DIR, "check-versions.js");
@@ -392,7 +392,7 @@ async function installGrokConfig(targetHome, cfg) {
   const statusStateJsonSrc = join(WORK_DIR, "statusline-state.json");
 
   if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
-  if (!(await fetchAsset(".grok/mcp/omlx-local-mcp.py", mcpSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/mcp/omlx-local-mcp.py");
+  if (!(await fetchAsset(".grok/mcp/omlx-local-mcp.js", mcpSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/mcp/omlx-local-mcp.js");
   if (!(await fetchAsset(".grok/skills/local-first-coding/SKILL.md", skillSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/skills/local-first-coding/SKILL.md");
   if (!(await fetchAsset("versions.json", versionsSrc, cfg.repo, cfg.ref))) die("Failed to fetch versions.json");
   if (!(await fetchAsset(".grok/hooks/check-versions.js", hookScriptSrc, cfg.repo, cfg.ref))) die("Failed to fetch .grok/hooks/check-versions.js");
@@ -418,7 +418,7 @@ async function installGrokConfig(targetHome, cfg) {
   writeFileSync(dstCfg, rendered, "utf8");
   chmodSync(dstCfg, 0o600);
 
-  const dstMcp = join(mcpDir, "omlx-local-mcp.py");
+  const dstMcp = join(mcpDir, "omlx-local-mcp.js");
   copyFileSync(mcpSrc, dstMcp);
   chmodSync(dstMcp, 0o755);
 
@@ -466,7 +466,7 @@ async function installGrokConfig(targetHome, cfg) {
 function verifyGrokConfig(targetHome, omlxPort) {
   const grokDir = join(targetHome, ".grok");
   const cfgPath = join(grokDir, "config.toml");
-  const mcpPath = join(grokDir, "mcp", "omlx-local-mcp.py");
+  const mcpPath = join(grokDir, "mcp", "omlx-local-mcp.js");
   const skillPath = join(grokDir, "skills", "local-first-coding", "SKILL.md");
 
   if (existsSync(cfgPath)) {
@@ -480,12 +480,14 @@ function verifyGrokConfig(targetHome, omlxPort) {
       "[compat.claude]",
       "[model_providers.omlx]",
       "[mcp_servers.omlx-local]",
-      `${targetHome}/.grok/mcp/omlx-local-mcp.py`,
+      `${targetHome}/.grok/mcp/omlx-local-mcp.js`,
+      "[ui.status_line]",
+      "[permission]",
     ];
     if (required.every((r) => text.includes(r))) {
-      checkPass(`${cfgPath} enforces deterministic lockdown + oMLX provider + omlx-local MCP`);
+      checkPass(`${cfgPath} enforces deterministic lockdown + permissions + statusline + omlx-local MCP`);
     } else {
-      checkFail(`${cfgPath} missing required deterministic lockdown or omlx-local MCP entries`);
+      checkFail(`${cfgPath} missing required deterministic lockdown, permissions, statusline, or omlx-local MCP entries`);
     }
   } else {
     checkFail(`${cfgPath} missing`);
@@ -495,7 +497,7 @@ function verifyGrokConfig(targetHome, omlxPort) {
     const payload =
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }) + "\n" +
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n";
-    const r = sh(["/usr/bin/python3", mcpPath], {
+    const r = sh([process.execPath, mcpPath], {
       stdin: new TextEncoder().encode(payload),
       env: { OMLX_BASE_URL: `http://127.0.0.1:${omlxPort}` },
     });
@@ -507,7 +509,7 @@ function verifyGrokConfig(targetHome, omlxPort) {
       const names = (r2?.result?.tools || []).map((t) => t.name);
       ok = r1?.result?.serverInfo?.name === "omlx-local" && names.includes("list_local_models") && names.includes("run_local_coder");
     } catch {}
-    if (ok) checkPass(`${mcpPath} passes MCP JSON-RPC initialize & tools/list handshake`);
+    if (ok) checkPass(`${mcpPath} passes Bun MCP JSON-RPC initialize & tools/list handshake`);
     else checkFail(`${mcpPath} failed MCP JSON-RPC handshake`);
   } else {
     checkFail(`${mcpPath} missing or not executable`);
@@ -542,10 +544,15 @@ function verifyGrokConfig(targetHome, omlxPort) {
   const repoHookScriptPath = join(grokDir, "hooks", "repo-context.js");
   const repoHookDefPath = join(grokDir, "hooks", "session-start-repo-context.json");
   if (existsSync(repoHookScriptPath) && (statSync(repoHookScriptPath).mode & 0o111) !== 0) {
-    const r = sh([process.execPath, repoHookScriptPath], { env: { SKIP_GH_PR_CHECK: "1" } });
+    const rRepo = sh([process.execPath, repoHookScriptPath], { env: { SKIP_GH_PR_CHECK: "1" } });
+    const rTmp = sh([process.execPath, repoHookScriptPath], { cwd: "/tmp", env: { SKIP_GH_PR_CHECK: "1" } });
     let ok = false;
-    try { JSON.parse(r.stdout.trim() || "{}"); ok = r.ok; } catch {}
-    if (ok) checkPass(`${repoHookScriptPath} executable and returns valid SessionStart JSON`);
+    try {
+      JSON.parse(rRepo.stdout.trim() || "{}");
+      const tmpObj = JSON.parse(rTmp.stdout.trim() || "{}");
+      ok = rRepo.ok && rTmp.ok && Object.keys(tmpObj).length === 0;
+    } catch {}
+    if (ok) checkPass(`${repoHookScriptPath} works in both Git repos and non-Git directories (/tmp)`);
     else checkFail(`${repoHookScriptPath} failed execution or returned invalid JSON`);
   } else {
     checkFail(`${repoHookScriptPath} missing or not executable`);

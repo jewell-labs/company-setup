@@ -486,11 +486,11 @@ install_grok_config() {
   mkdir -p "$_mcp_dir" "$_skill_dir"
 
   local _cfg_tpl="$WORK_DIR/grok-config.toml"
-  local _mcp_src="$WORK_DIR/omlx-local-mcp.py"
+  local _mcp_src="$WORK_DIR/omlx-local-mcp.js"
   local _skill_src="$WORK_DIR/local-first-coding.md"
 
   fetch_asset ".grok/config.toml" "$_cfg_tpl" || die "Failed to fetch .grok/config.toml"
-  fetch_asset ".grok/mcp/omlx-local-mcp.py" "$_mcp_src" || die "Failed to fetch .grok/mcp/omlx-local-mcp.py"
+  fetch_asset ".grok/mcp/omlx-local-mcp.js" "$_mcp_src" || die "Failed to fetch .grok/mcp/omlx-local-mcp.js"
   fetch_asset ".grok/skills/local-first-coding/SKILL.md" "$_skill_src" || die "Failed to fetch .grok/skills/local-first-coding/SKILL.md"
 
   local _rendered="$WORK_DIR/grok-config.rendered.toml"
@@ -512,8 +512,8 @@ PY
   cp "$_rendered" "${_grok_dir}/config.toml"
   chmod 600 "${_grok_dir}/config.toml"
 
-  cp "$_mcp_src" "${_mcp_dir}/omlx-local-mcp.py"
-  chmod 755 "${_mcp_dir}/omlx-local-mcp.py"
+  cp "$_mcp_src" "${_mcp_dir}/omlx-local-mcp.js"
+  chmod 755 "${_mcp_dir}/omlx-local-mcp.js"
 
   cp "$_skill_src" "${_skill_dir}/SKILL.md"
   chmod 644 "${_skill_dir}/SKILL.md"
@@ -525,7 +525,7 @@ verify_grok_config() {
   local _target_home="${1:-$HOME}"
   local _grok_dir="${_target_home}/.grok"
   local _cfg="${_grok_dir}/config.toml"
-  local _mcp="${_grok_dir}/mcp/omlx-local-mcp.py"
+  local _mcp="${_grok_dir}/mcp/omlx-local-mcp.js"
   local _skill="${_grok_dir}/skills/local-first-coding/SKILL.md"
 
   if [ -f "$_cfg" ]; then
@@ -543,7 +543,7 @@ required = [
     "[compat.claude]",
     "[model_providers.omlx]",
     "[mcp_servers.omlx-local]",
-    f"{home}/.grok/mcp/omlx-local-mcp.py",
+    f"{home}/.grok/mcp/omlx-local-mcp.js",
 ]
 missing = [r for r in required if r not in text]
 sys.exit(0 if not missing else 1)

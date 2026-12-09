@@ -168,7 +168,7 @@ recommended = "List laptop peers here (or pass --peer mbp:mbp) so your studio ho
 
 [grok.install_deterministic_config]
 value = true
-description = "Install repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.py, and ~/.grok/skills/local-first-coding/SKILL.md during host, client, and grok modes."
+description = "Install repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.js, hooks, statusline, versions.json, and ~/.grok/skills/local-first-coding/SKILL.md during host, client, and grok modes."
 options = [true, false]
 recommended = "Keep true so Grok Build behaves identically across personal and company accounts on every Mac."
 

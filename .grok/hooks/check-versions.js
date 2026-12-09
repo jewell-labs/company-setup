@@ -126,8 +126,11 @@ async function main() {
     }
 
     const latest = upstreamMap[name];
+    const isPrerelease = (v) => /-(alpha|beta|rc|canary|nightly|dev)/i.test(String(v || ""));
     if (latest && latest !== installed && latest !== spec.pinned) {
-      upgrades.push(`- ${name}: newer upstream available (${latest}; installed=${installed}, pinned=${spec.pinned})`);
+      if (!isPrerelease(latest) || isPrerelease(spec.pinned)) {
+        upgrades.push(`- ${name}: newer upstream available (${latest}; installed=${installed}, pinned=${spec.pinned})`);
+      }
     }
   }
 
