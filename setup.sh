@@ -28,6 +28,12 @@ EMAIL_DOMAIN="${EMAIL_DOMAIN:-}"
 OMLX_HOST="${OMLX_HOST:-omlx}"
 OMLX_PORT="${OMLX_PORT:-8000}"
 OMLX_ENABLED="1"
+FORWARD_OMLX="1"
+BIDIRECTIONAL="0"
+LOCAL_HOST="${LOCAL_HOST:-}"
+LOCAL_USER="${LOCAL_USER:-}"
+LOCAL_GROUP="${LOCAL_GROUP:-}"
+PEERS=()
 WIRED_MB="${WIRED_MB:-}"
 KEEP_AUTHORIZED_KEYS="0"
 FORCE_OMLX_CONFIG="0"
@@ -93,6 +99,12 @@ Common options:
   --omlx-host <subhost>     Subdomain for oMLX web/API (default: omlx -> omlx.<apex>)
   --omlx-port <port>        Local loopback port for oMLX (default: 8000)
   --no-omlx                 Skip oMLX setup and verification
+  --no-forward-omlx         Do not add SSH LocalForward for oMLX in ~/.ssh/config (use on host->laptop peers)
+  --bidirectional           On client Macs, also provision inbound Cloudflare Access SSH CA + tunnel
+                            (laptop-safe: does NOT touch pmset, FileVault, portless, or oMLX)
+  --local-host <name>       Inbound hostname for --bidirectional client (e.g. mbp -> mbp.<apex>)
+  --local-user <user>       Local macOS SSH user for --bidirectional client (default: current user)
+  --peer <host[:user]>      Add outbound Cloudflare Access SSH client config for a peer (repeatable)
   --wired-mb <mb>           Apple Silicon iogpu.wired_limit_mb (default: auto from RAM)
   --keep-authorized-keys    Do not clear ~/.ssh/authorized_keys during host setup
   --force-omlx-config       Overwrite existing ~/.omlx/settings.json from repo template
@@ -966,6 +978,22 @@ PY
 
   install_grok_config "$_home"
 
+  if [ "${#PEERS[@]}" -gt 0 ]; then
+    local _p _p_host _p_user
+    for _p in "${PEERS[@]}"; do
+      if printf '%s' "$_p" | grep -q ':'; then
+        _p_host="${_p%%:*}"
+        _p_user="${_p#*:}"
+      else
+        _p_host="$_p"
+        _p_user="$_p"
+      fi
+      validate_slug "--peer host" "$_p_host"
+      validate_slug "--peer user" "$_p_user"
+      configure_ssh_client_peer "$_p_host" "$APEX" "$_p_user" "$TEAM" "0" "$OMLX_PORT"
+    done
+  fi
+
   section "Running post-setup host verification"
   WITH_SUDO="1"
   run_host_verify
@@ -1304,44 +1332,44 @@ PY
 }
 
 # ---------------------------------------------------------------------------
-# CLIENT SETUP
+# CLIENT & BIDIRECTIONAL PEER SSH HELPERS
 # ---------------------------------------------------------------------------
-run_client_setup() {
-  section "Collecting client configuration"
-  prompt_value HOST_NAME "$HOST_NAME" "Target host short name (e.g. studio)" "studio" 1
-  prompt_value APEX "$APEX" "Company apex domain (e.g. acme.com)" "" 1
-  prompt_value SSH_USER "$SSH_USER" "SSH login user on target host" "$HOST_NAME" 1
-  prompt_value TEAM "$TEAM" "Cloudflare Zero Trust team slug (e.g. acme)" "${APEX%%.*}" 1
+configure_ssh_client_peer() {
+  # configure_ssh_client_peer <target_host> <apex> <target_user> <team> <forward_omlx:0|1> <omlx_port>
+  local _t_host="$1"
+  local _t_apex="$2"
+  local _t_user="$3"
+  local _t_team="$4"
+  local _t_fwd="$5"
+  local _t_port="$6"
 
-  validate_slug "--host" "$HOST_NAME"
-  validate_slug "--apex" "$APEX"
-  validate_slug "--user" "$SSH_USER"
-  validate_slug "--team" "$TEAM"
-
-  section "Checking cloudflared"
   ensure_brew_pkg cloudflared cloudflared
   local _cfd=""
   _cfd="$(find_cloudflared)"
   [ -n "$_cfd" ] || die "cloudflared binary not found after install."
 
-  local _fqdn="${HOST_NAME}.${APEX}"
+  local _fqdn="${_t_host}.${_t_apex}"
   local _ssh_dir="$HOME/.ssh"
   local _ssh_cfg="${_ssh_dir}/config"
   mkdir -p "$_ssh_dir"
   chmod 700 "$_ssh_dir"
 
-  section "Updating ~/.ssh/config for short-lived Cloudflare Access SSH certs + oMLX LocalForward"
-  python3 - "$_ssh_cfg" "$HOST_NAME" "$_fqdn" "$SSH_USER" "$_cfd" "$OMLX_PORT" <<'PY'
+  local _fwd_note=""
+  if [ "$_t_fwd" = "1" ]; then
+    _fwd_note=" + oMLX LocalForward (${_t_port})"
+  fi
+  section "Updating ~/.ssh/config for ${_t_host} (${_fqdn})${_fwd_note}"
+
+  python3 - "$_ssh_cfg" "$_t_host" "$_fqdn" "$_t_user" "$_cfd" "$_t_fwd" "$_t_port" <<'PY'
 import datetime, re, subprocess, sys
 from pathlib import Path
 
 cfg_path = Path(sys.argv[1])
-host, fqdn, user, cfd, omlx_port = sys.argv[2:7]
+host, fqdn, user, cfd, fwd_flag, omlx_port = sys.argv[2:8]
 
 start_marker = f"# >>> company-setup:{host} >>>"
 end_marker = f"# <<< company-setup:{host} <<<"
 
-# Detect supported PQ hybrid KEX algorithms on this OpenSSH version
 try:
     kex_supported = set(subprocess.check_output(["ssh", "-Q", "kex"], text=True).splitlines())
 except Exception:
@@ -1349,13 +1377,18 @@ except Exception:
 pq_algs = [a for a in ("mlkem768x25519-sha256", "sntrup761x25519-sha512") if a in kex_supported]
 kex_line = f"KexAlgorithms ^{','.join(pq_algs)}" if pq_algs else ""
 
+fwd_lines = ""
+if fwd_flag == "1":
+    fwd_lines = (
+        f"\n  LocalForward 127.0.0.1:{omlx_port} 127.0.0.1:{omlx_port}"
+        "\n  ControlMaster auto"
+        "\n  ControlPath ~/.ssh/cm-%r@%h:%p"
+        "\n  ControlPersist 10m"
+    )
+
 block = f"""{start_marker}
 Host {host}
-  HostName {fqdn}
-  LocalForward 127.0.0.1:{omlx_port} 127.0.0.1:{omlx_port}
-  ControlMaster auto
-  ControlPath ~/.ssh/cm-%r@%h:%p
-  ControlPersist 10m
+  HostName {fqdn}{fwd_lines}
 
 Match host {fqdn} exec "{cfd} access ssh-gen --hostname %h"
   User {user}
@@ -1367,15 +1400,12 @@ Match host {fqdn} exec "{cfd} access ssh-gen --hostname %h"
 
 orig = cfg_path.read_text() if cfg_path.exists() else ""
 
-# Remove any existing managed block first so we can cleanly re-insert in the right position
 managed_re = re.compile(
     r"\n?" + re.escape(start_marker) + r".*?" + re.escape(end_marker) + r"\n?",
     re.DOTALL,
 )
 body = managed_re.sub("\n", orig)
 
-# Comment out any unmanaged Host/Match stanza that directly targets `host` or `fqdn`
-# so OpenSSH first-match-wins cannot shadow the managed Cloudflare Access block.
 lines = body.splitlines()
 cleaned = []
 in_conflict = False
@@ -1408,7 +1438,6 @@ for line in lines:
         continue
     cleaned.append(line)
 
-# Split global top-of-file directives from the first Host/Match stanza
 insert_idx = len(cleaned)
 has_global_kex = False
 for idx, line in enumerate(cleaned):
@@ -1434,7 +1463,7 @@ if suffix:
 new_text = "\n\n".join(parts) + "\n"
 
 if new_text == orig:
-    print("~/.ssh/config already up to date (no changes).")
+    print(f"~/.ssh/config for {host} already up to date (no changes).")
 else:
     if cfg_path.exists():
         ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -1449,17 +1478,231 @@ else:
     print(f"Updated {cfg_path}")
 PY
 
-  section "Installing logout helper (~/.local/bin/${HOST_NAME}-ssh-logout)"
+  section "Installing logout helper (~/.local/bin/${_t_host}-ssh-logout)"
   mkdir -p "$HOME/.local/bin"
-  cat > "$HOME/.local/bin/${HOST_NAME}-ssh-logout" <<EOF
+  cat > "$HOME/.local/bin/${_t_host}-ssh-logout" <<EOF
 #!/bin/sh
 set -e
 rm -f \\
   "\$HOME/.cloudflared/${_fqdn}"* \\
-  "\$HOME/.cloudflared/${TEAM}.cloudflareaccess.com"*
-echo "Logged out of Access for ${_fqdn}. Next ssh ${HOST_NAME} will open a browser."
+  "\$HOME/.cloudflared/${_t_team}.cloudflareaccess.com"*
+echo "Logged out of Access for ${_fqdn}. Next ssh ${_t_host} will open a browser."
 EOF
-  chmod 755 "$HOME/.local/bin/${HOST_NAME}-ssh-logout"
+  chmod 755 "$HOME/.local/bin/${_t_host}-ssh-logout"
+}
+
+setup_inbound_ssh_peer() {
+  # Laptop-safe inbound Cloudflare Access SSH CA + tunnel LaunchDaemon.
+  # Intentionally does NOT touch pmset, FileVault, iogpu.wired_limit_mb, portless, or oMLX.
+  [ "$(uname -s)" = "Darwin" ] || die "--bidirectional inbound SSH setup requires macOS (Darwin)."
+
+  section "Collecting bidirectional inbound SSH configuration (laptop-safe)"
+  prompt_value COMPANY "$COMPANY" "Company slug (e.g. acme)" "$TEAM" 1
+  prompt_value ACCOUNT_ID "$ACCOUNT_ID" "Cloudflare account ID" "" 1
+  prompt_value LOCAL_HOST "$LOCAL_HOST" "This machine's inbound host short name (e.g. mbp)" "$(default_local_host)" 1
+  prompt_value LOCAL_USER "$LOCAL_USER" "Local macOS SSH user on this machine" "$(id -un)" 1
+  prompt_value LOCAL_GROUP "$LOCAL_GROUP" "Primary group for ${LOCAL_USER}" "$(id -gn "$LOCAL_USER" 2>/dev/null || id -gn)" 1
+  prompt_value EMAILS "$EMAILS" "Allowed Access emails (comma-separated)" "" 1
+  if [ -z "$EMAIL_DOMAIN" ]; then
+    EMAIL_DOMAIN="$APEX"
+  fi
+
+  validate_slug "--company" "$COMPANY"
+  validate_slug "--account-id" "$ACCOUNT_ID"
+  validate_slug "--local-host" "$LOCAL_HOST"
+  validate_slug "--local-user" "$LOCAL_USER"
+  validate_slug "--local-group" "$LOCAL_GROUP"
+  validate_slug "--email-domain" "$EMAIL_DOMAIN"
+
+  local _local_home
+  _local_home="$(user_home_dir "$LOCAL_USER")"
+
+  section "Checking Cloudflare API token (Keychain '${COMPANY}-cf-admin')"
+  local _kc_service="${COMPANY}-cf-admin"
+  local _kc_account
+  _kc_account="$(id -un)"
+  local _token=""
+  if [ -n "${CF_API_TOKEN:-}" ]; then
+    _token="$CF_API_TOKEN"
+  elif _token="$(security find-generic-password -s "$_kc_service" -a "$_kc_account" -w 2>/dev/null || true)" && [ -n "$_token" ]; then
+    say "Using Cloudflare API token from macOS Keychain (${_kc_service})."
+  elif [ "$NON_INTERACTIVE" = "1" ]; then
+    die "CF_API_TOKEN not set and Keychain item '${_kc_service}' not found in --non-interactive mode."
+  else
+    prompt_secret _token "Cloudflare API token (Zone/Tunnel/Access permissions)"
+    if security -i >/dev/null 2>&1 <<EOF
+add-generic-password -U -s ${_kc_service} -a ${_kc_account} -w ${_token}
+EOF
+    then
+      say "Saved Cloudflare API token to macOS Keychain (${_kc_service})."
+    fi
+  fi
+  _EPHEMERAL_CF_TOKEN="$_token"
+
+  section "Provisioning inbound Cloudflare Tunnel, DNS, Access App & SSH CA for ${LOCAL_HOST}.${APEX}"
+  local _cf_script="$WORK_DIR/access-ssh-setup.py"
+  fetch_asset "scripts/access-ssh-setup.py" "$_cf_script" || die "Failed to fetch scripts/access-ssh-setup.py"
+  chmod +x "$_cf_script"
+
+  local _tunnel_runner="${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/run-tunnel.sh"
+  local _tunnel_hash_before=""
+  if [ -f "$_tunnel_runner" ]; then
+    _tunnel_hash_before="$(shasum -a 256 "$_tunnel_runner" "${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/tunnel.token" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+  fi
+
+  CF_API_TOKEN="$_EPHEMERAL_CF_TOKEN" \
+  COMPANY="$COMPANY" \
+  APEX="$APEX" \
+  ACCOUNT_ID="$ACCOUNT_ID" \
+  HOST="$LOCAL_HOST" \
+  SSH_USER="$LOCAL_USER" \
+  TEAM="$TEAM" \
+  EMAILS="$EMAILS" \
+  EMAIL_DOMAIN="$EMAIL_DOMAIN" \
+  OMLX_HOST="" \
+  OMLX_PORT="$OMLX_PORT" \
+  SKIP_LAUNCHAGENT="1" \
+    python3 "$_cf_script"
+
+  local _tunnel_changed="0"
+  local _tunnel_hash_after=""
+  _tunnel_hash_after="$(shasum -a 256 "$_tunnel_runner" "${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/tunnel.token" 2>/dev/null | shasum -a 256 | awk '{print $1}')"
+  if [ "$_tunnel_hash_before" != "$_tunnel_hash_after" ]; then
+    _tunnel_changed="1"
+  fi
+
+  local _stage="$WORK_DIR/peer-plists"
+  mkdir -p "$_stage"
+  cat > "$_stage/com.${COMPANY}.${LOCAL_HOST}-tunnel.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.${COMPANY}.${LOCAL_HOST}-tunnel</string>
+  <key>UserName</key>
+  <string>${LOCAL_USER}</string>
+  <key>GroupName</key>
+  <string>${LOCAL_GROUP}</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>${_tunnel_runner}</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>StandardOutPath</key>
+  <string>${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/tunnel.log</string>
+  <key>StandardErrorPath</key>
+  <string>${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/tunnel.log</string>
+</dict>
+</plist>
+EOF
+  plutil -lint "$_stage/com.${COMPANY}.${LOCAL_HOST}-tunnel.plist"
+
+  section "Enabling Remote Login, certs-only sshd CA, and tunnel LaunchDaemon (requires sudo)"
+  if [ "$NON_INTERACTIVE" = "1" ]; then
+    sudo -n true 2>/dev/null || die "Cached sudo credentials required in --non-interactive mode."
+  else
+    sudo -v
+  fi
+
+  # Enable macOS Remote Login if sshd is not already listening on 127.0.0.1:22
+  if ! nc -z -w 2 127.0.0.1 22 >/dev/null 2>&1; then
+    if sudo systemsetup -setremotelogin on >/dev/null 2>&1; then
+      say "Enabled macOS Remote Login (sshd)."
+    else
+      say "WARNING: Could not enable Remote Login via systemsetup (macOS TCC requires Full Disk Access)."
+      say "         Please enable System Settings -> General -> Sharing -> Remote Login manually."
+    fi
+  else
+    say "macOS Remote Login (sshd) is already listening on port 22."
+  fi
+
+  sudo "${_local_home}/.config/${COMPANY}/${LOCAL_HOST}-ssh/install-ssh-ca.sh"
+  reload_daemon_if_needed "$_stage/com.${COMPANY}.${LOCAL_HOST}-tunnel.plist" "com.${COMPANY}.${LOCAL_HOST}-tunnel" "$_tunnel_changed" "0"
+
+  if [ "$KEEP_AUTHORIZED_KEYS" != "1" ] && [ -s "${_local_home}/.ssh/authorized_keys" ]; then
+    : > "${_local_home}/.ssh/authorized_keys"
+    chmod 600 "${_local_home}/.ssh/authorized_keys"
+    say "Cleared static keys from ${_local_home}/.ssh/authorized_keys (short-lived Access certs only)."
+  fi
+}
+
+verify_inbound_ssh_peer() {
+  local _l_company="${COMPANY:-$TEAM}"
+  local _l_host="${LOCAL_HOST:-$(default_local_host)}"
+  local _l_user="${LOCAL_USER:-$(id -un)}"
+  local _l_home
+  _l_home="$(user_home_dir "$_l_user")"
+  local _l_fqdn="${_l_host}.${APEX}"
+
+  section "4. Bidirectional Inbound SSH (${_l_fqdn})"
+  if nc -z -w 2 127.0.0.1 22 >/dev/null 2>&1; then
+    check_pass "macOS Remote Login (sshd) listening on 127.0.0.1:22"
+  else
+    check_fail "macOS Remote Login (sshd) is NOT listening on 127.0.0.1:22 (enable System Settings -> General -> Sharing -> Remote Login)"
+  fi
+
+  local _label="com.${_l_company}.${_l_host}-tunnel"
+  local _info=""
+  if _info="$(daemon_state "$_label")" && printf '%s\n' "$_info" | grep -q 'state = running'; then
+    check_pass "LaunchDaemon ${_label} running"
+  else
+    check_fail "LaunchDaemon ${_label} not running"
+  fi
+
+  if [ -s /etc/ssh/cloudflare-access-ca.pub ] \
+    && [ -s "/etc/ssh/auth_principals/${_l_user}" ] \
+    && grep -q '^AuthorizedKeysFile none' /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf 2>/dev/null; then
+    check_pass "Certs-only Cloudflare Access SSH CA installed for ${_l_user}"
+  else
+    check_fail "Cloudflare Access SSH CA or certs-only drop-in missing for ${_l_user}"
+  fi
+
+  local _ips=""
+  _ips="$(dig +time=5 +tries=2 +short A "$_l_fqdn" 2>/dev/null | grep -E '^[0-9]+\.' || true)"
+  if [ -n "$_ips" ] && ! printf '%s\n' "$_ips" | grep -q '^100\.96\.'; then
+    check_pass "Inbound DNS ${_l_fqdn} -> $(printf '%s' "$_ips" | tr '\n' ' ')"
+  else
+    check_fail "Inbound DNS ${_l_fqdn} did not resolve to Cloudflare anycast (${_ips:-none})"
+  fi
+
+  local _hdr="" _code=""
+  _hdr="$(curl -sSI --connect-timeout 10 --max-time 15 "https://${_l_fqdn}/" 2>/dev/null | tr -d '\r' || true)"
+  _code="$(printf '%s\n' "$_hdr" | awk '/^HTTP\//{code=$2} END{print code}')"
+  if { [ "$_code" = "302" ] || [ "$_code" = "401" ]; } \
+    && printf '%s\n' "$_hdr" | grep -qiE 'cloudflareaccess\.com/cdn-cgi/access/login|cloudflare-access-protected-resource'; then
+    check_pass "Inbound edge https://${_l_fqdn}/ protected by Cloudflare Access (HTTP ${_code})"
+  else
+    check_fail "Inbound edge https://${_l_fqdn}/ not returning Cloudflare Access challenge (HTTP ${_code:-err})"
+  fi
+}
+
+# ---------------------------------------------------------------------------
+# CLIENT SETUP
+# ---------------------------------------------------------------------------
+run_client_setup() {
+  section "Collecting client configuration"
+  prompt_value HOST_NAME "$HOST_NAME" "Target host short name (e.g. studio)" "studio" 1
+  prompt_value APEX "$APEX" "Company apex domain (e.g. acme.com)" "" 1
+  prompt_value SSH_USER "$SSH_USER" "SSH login user on target host" "$HOST_NAME" 1
+  prompt_value TEAM "$TEAM" "Cloudflare Zero Trust team slug (e.g. acme)" "${APEX%%.*}" 1
+
+  validate_slug "--host" "$HOST_NAME"
+  validate_slug "--apex" "$APEX"
+  validate_slug "--user" "$SSH_USER"
+  validate_slug "--team" "$TEAM"
+  validate_uint "--omlx-port" "$OMLX_PORT"
+
+  configure_ssh_client_peer "$HOST_NAME" "$APEX" "$SSH_USER" "$TEAM" "$FORWARD_OMLX" "$OMLX_PORT"
+
+  if [ "$BIDIRECTIONAL" = "1" ]; then
+    setup_inbound_ssh_peer
+  fi
 
   install_grok_config "$HOME"
 
@@ -1492,19 +1735,19 @@ run_client_verify() {
   fi
 
   # Validate ~/.ssh/config statically so logged-out clients or --skip-ssh-test never hang on `Match ... exec`
-  if python3 - "$HOME/.ssh/config" "$HOST_NAME" "$SSH_USER" "$_fqdn" "$OMLX_PORT" <<'PY'
+  if python3 - "$HOME/.ssh/config" "$HOST_NAME" "$SSH_USER" "$_fqdn" "$FORWARD_OMLX" "$OMLX_PORT" <<'PY'
 import re, sys
 from pathlib import Path
 
-cfg_path, host, user, fqdn, omlx_port = sys.argv[1:6]
+cfg_path, host, user, fqdn, fwd_flag, omlx_port = sys.argv[1:7]
 p = Path(cfg_path)
 if not p.exists():
     sys.exit(1)
 text = p.read_text()
-# Check Host <host> -> HostName <fqdn> + LocalForward and Match host <fqdn> exec ... ssh-gen
+# Check Host <host> -> HostName <fqdn> (+ optional LocalForward) and Match host <fqdn> exec ... ssh-gen
 has_host = bool(re.search(rf"(?im)^\s*Host\s+.*\b{re.escape(host)}\b", text))
 has_hostname = bool(re.search(rf"(?im)^\s*HostName\s+{re.escape(fqdn)}\s*$", text))
-has_fwd = bool(re.search(rf"(?im)^\s*LocalForward\s+127\.0\.0\.1:{re.escape(omlx_port)}\s+127\.0\.0\.1:{re.escape(omlx_port)}\s*$", text))
+has_fwd = True if fwd_flag != "1" else bool(re.search(rf"(?im)^\s*LocalForward\s+127\.0\.0\.1:{re.escape(omlx_port)}\s+127\.0\.0\.1:{re.escape(omlx_port)}\s*$", text))
 has_match = bool(re.search(rf"(?im)^\s*Match\s+host\s+[^\n]*\b{re.escape(fqdn)}\b[^\n]*exec\s+.*access\s+ssh-gen", text))
 has_user = bool(re.search(rf"(?im)^\s*User\s+{re.escape(user)}\s*$", text))
 has_proxy = bool(re.search(r"(?im)^\s*ProxyCommand\s+.*cloudflared.*access\s+ssh", text))
@@ -1513,9 +1756,13 @@ has_id_only = bool(re.search(r"(?im)^\s*IdentitiesOnly\s+yes\s*$", text))
 sys.exit(0 if all([has_host, has_hostname, has_fwd, has_match, has_user, has_proxy, has_cert, has_id_only]) else 1)
 PY
   then
-    check_pass "~/.ssh/config defines Cloudflare Access short-lived cert + oMLX LocalForward (${OMLX_PORT}) for ${HOST_NAME} (${_fqdn})"
+    if [ "$FORWARD_OMLX" = "1" ]; then
+      check_pass "~/.ssh/config defines Cloudflare Access short-lived cert + oMLX LocalForward (${OMLX_PORT}) for ${HOST_NAME} (${_fqdn})"
+    else
+      check_pass "~/.ssh/config defines Cloudflare Access short-lived cert for ${HOST_NAME} (${_fqdn})"
+    fi
   else
-    check_fail "~/.ssh/config missing expected Cloudflare Access short-lived cert or LocalForward entries for ${HOST_NAME}"
+    check_fail "~/.ssh/config missing expected Cloudflare Access short-lived cert entries for ${HOST_NAME}"
   fi
 
   section "2. DNS & Live Short-Lived Cert Login"
@@ -1567,6 +1814,10 @@ PY
   section "3. Deterministic Grok Build & oMLX MCP"
   verify_grok_config "$HOME"
 
+  if [ "$BIDIRECTIONAL" = "1" ]; then
+    verify_inbound_ssh_peer
+  fi
+
   print_summary
 }
 
@@ -1599,7 +1850,7 @@ while [ $# -gt 0 ]; do
       fi
       shift
       ;;
-    --company|--apex|--account-id|--host|--user|--group|--team|--emails|--email-domain|--omlx-host|--omlx-port|--wired-mb|--role|--repo|--ref)
+    --company|--apex|--account-id|--host|--user|--group|--team|--emails|--email-domain|--omlx-host|--omlx-port|--wired-mb|--role|--repo|--ref|--local-host|--local-user|--local-group|--peer)
       if [ "$_has_eq" = "1" ]; then
         [ -n "$_val" ] || die "Option $_arg requires a non-empty value."
         shift
@@ -1624,9 +1875,15 @@ while [ $# -gt 0 ]; do
         --role) ROLE="$_val" ;;
         --repo) REPO="$_val" ;;
         --ref) REF="$_val" ;;
+        --local-host) LOCAL_HOST="$_val" ;;
+        --local-user) LOCAL_USER="$_val" ;;
+        --local-group) LOCAL_GROUP="$_val" ;;
+        --peer) PEERS+=("$_val") ;;
       esac
       ;;
     --no-omlx) OMLX_ENABLED="0"; shift ;;
+    --no-forward-omlx) FORWARD_OMLX="0"; shift ;;
+    --bidirectional) BIDIRECTIONAL="1"; shift ;;
     --keep-authorized-keys) KEEP_AUTHORIZED_KEYS="1"; shift ;;
     --force-omlx-config) FORCE_OMLX_CONFIG="1"; shift ;;
     --skip-ssh-test) SKIP_SSH_TEST="1"; shift ;;
