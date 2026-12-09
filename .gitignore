@@ -1,0 +1,34 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Secrets, tokens & runtime host state (never commit)
+.env
+.env.*
+*.token
+*.key
+*.pem
+*.p12
+*.bak
+*.bak-*
+tunnel.id
+tunnel.log
+
+# .portless runtime files
+.portless/ca-key.pem
+.portless/server-key.pem
+.portless/host-certs/
+.portless/proxy.hosts-sync-token
+.portless/routes.json
+.portless/service.log
+
+# .omlx runtime files
+.omlx/cache/
+.omlx/logs/
+.omlx/models/
+.omlx/api-key

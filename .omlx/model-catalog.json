@@ -1,0 +1,57 @@
+{
+  "notes": "Standard MLX model catalog for 32GB+ Apple Silicon company hosts running oMLX.",
+  "chat": [
+    {
+      "id": "Qwen3-0.6B-4bit",
+      "repo": "mlx-community/Qwen3-0.6B-4bit",
+      "role": "smoke"
+    },
+    {
+      "id": "granite-4.0-h-micro-4bit",
+      "repo": "mlx-community/granite-4.0-h-micro-4bit",
+      "role": "fast-coding"
+    },
+    {
+      "id": "Llama-3.2-3B-Instruct-4bit",
+      "repo": "mlx-community/Llama-3.2-3B-Instruct-4bit",
+      "role": "small-general"
+    },
+    {
+      "id": "Qwen3.5-9B-4bit",
+      "repo": "mlx-community/Qwen3.5-9B-4bit",
+      "role": "primary-local"
+    }
+  ],
+  "systemone": [
+    {
+      "id": "d3-edge-mlx",
+      "repo": "ahmedandaloes/d3-edge-mlx",
+      "role": "tiny-decision",
+      "family": "Decision 3.0"
+    },
+    {
+      "id": "d3-nano-mlx",
+      "repo": "ahmedandaloes/d3-nano-mlx",
+      "role": "small-decision",
+      "family": "Decision 3.0"
+    },
+    {
+      "id": "clef-flash-4bit",
+      "repo": "mlx-community/clef-flash-4bit",
+      "role": "primary-decision",
+      "family": "Clef"
+    },
+    {
+      "id": "OpenJev-Flash-9B-MLX-4bit",
+      "repo": "openjev/OpenJev-Flash-9B-MLX-4bit",
+      "role": "alt-decision",
+      "family": "OpenJev"
+    }
+  ],
+  "endpoint": {
+    "local": "https://{omlx_host}.localhost/v1",
+    "loopback": "http://127.0.0.1:{omlx_port}/v1",
+    "systemone": "http://127.0.0.1:{omlx_port}/v1/systemone",
+    "remote": "https://{omlx_host}.{apex}/v1"
+  }
+}
