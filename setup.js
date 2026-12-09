@@ -816,14 +816,20 @@ async function checkEdgeAccess(fqdn, labelPrefix = "Edge") {
   }
 
   try {
-    const resp = await fetch(`https://${fqdn}/`, { redirect: "manual", signal: AbortSignal.timeout(15000) });
-    const loc = resp.headers.get("location") || "";
+    let url = `https://${fqdn}/`;
+    let resp = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+    let loc = resp.headers.get("location") || "";
+    if ((resp.status === 301 || resp.status === 302) && (loc.startsWith("/") || loc.startsWith(`https://${fqdn}/`))) {
+      url = loc.startsWith("/") ? `https://${fqdn}${loc}` : loc;
+      resp = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+      loc = resp.headers.get("location") || "";
+    }
     const www = resp.headers.get("www-authenticate") || "";
     const isCf = /cloudflareaccess\.com\/cdn-cgi\/access\/login|cloudflare-access-protected-resource/i.test(`${loc} ${www}`);
     if ((resp.status === 302 || resp.status === 401) && isCf) {
-      checkPass(`${labelPrefix} https://${fqdn}/ protected by Cloudflare Access (HTTP ${resp.status})`);
+      checkPass(`${labelPrefix} ${url} protected by Cloudflare Access (HTTP ${resp.status})`);
     } else {
-      checkFail(`${labelPrefix} https://${fqdn}/ not returning Cloudflare Access challenge (HTTP ${resp.status})`);
+      checkFail(`${labelPrefix} ${url} not returning Cloudflare Access challenge (HTTP ${resp.status})`);
     }
   } catch (err) {
     checkFail(`${labelPrefix} https://${fqdn}/ request failed (${err.message})`);
