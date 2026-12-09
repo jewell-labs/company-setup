@@ -31,6 +31,16 @@ WARP / Mesh is optional and separate. Company SSH must work with **Access + clou
 
 ---
 
+## Multi-company support (`companies.local.json` & `access` mode)
+
+Multiple companies can share the same machines without overwriting each other's SSH CAs, tunnels, or Access tokens:
+
+- **`companies.local.json`** (gitignored; copy from [`companies.example.json`](companies.example.json)) declares each company's `slug`, `apex`, `team`, `mode` (`ssh` or `access`), `session_duration` (`720h`), `keychain_service` (`<company>-cf-admin`), and optional `ssh_alias` / `apps`.
+- **App-only companies (`access` mode)**: run `bun setup.js access --company <slug> [--ssh-alias studio]` to verify `cloudflared`, check Keychain `<company>-cf-admin` (by name only), install `~/.local/bin/<company>-access-logout` (removes only that company's `~/.cloudflared` tokens), and check cached app tokens — with **no new tunnel** and reusing existing SSH hosts.
+- **CA merge**: `scripts/access-ssh-setup.py` appends new Access SSH CAs to `/etc/ssh/cloudflare-access-ca.pub` instead of overwriting, keeping existing company CAs intact.
+
+---
+
 ## Company admin token
 
 Store the API token as a generic password. Never use a catch-all service named `cloudflare`.

@@ -545,7 +545,14 @@ SSH_USER={shlex.quote(ssh_user)}
 
 echo "==> 1. Installing Cloudflare Access SSH CA and principal map"
 install -d -o root -g wheel -m 755 /etc/ssh/auth_principals
-install -o root -g wheel -m 644 "$STAGE/cloudflare-access-ca.pub" /etc/ssh/cloudflare-access-ca.pub
+# Merge CA public key instead of overwriting so other companies' CAs stay intact.
+touch /etc/ssh/cloudflare-access-ca.pub
+chmod 644 /etc/ssh/cloudflare-access-ca.pub
+chown root:wheel /etc/ssh/cloudflare-access-ca.pub
+CA_LINE="$(cat "$STAGE/cloudflare-access-ca.pub")"
+if ! grep -Fqx "$CA_LINE" /etc/ssh/cloudflare-access-ca.pub; then
+  printf '%s\n' "$CA_LINE" >> /etc/ssh/cloudflare-access-ca.pub
+fi
 install -o root -g wheel -m 644 "$STAGE/auth_principals-$SSH_USER" "/etc/ssh/auth_principals/$SSH_USER"
 install -o root -g wheel -m 644 "$STAGE/300-cloudflare-ssh-ca.conf" /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf
 

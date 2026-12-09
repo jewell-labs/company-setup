@@ -206,7 +206,7 @@ function parseCliArgs(argv) {
   const valueFlags = new Set([
     "company", "apex", "account-id", "host", "user", "group", "team", "emails",
     "email-domain", "omlx-host", "omlx-port", "wired-mb", "role", "repo", "ref",
-    "local-host", "local-user", "local-group", "peer",
+    "local-host", "local-user", "local-group", "peer", "ssh-alias",
   ]);
   const boolFlags = new Set([
     "no-omlx", "no-forward-omlx", "bidirectional", "keep-authorized-keys",
@@ -223,7 +223,7 @@ function parseCliArgs(argv) {
       arg = arg.slice(0, idx);
     }
     if (!arg.startsWith("-")) {
-      if (!out.mode && ["host", "client", "grok", "verify", "config"].includes(arg)) {
+      if (!out.mode && ["host", "client", "access", "grok", "verify", "config"].includes(arg)) {
         out.mode = arg;
         continue;
       }
@@ -266,7 +266,8 @@ Key options (override config.toml):
   --omlx-host <subhost>     --omlx-port <port>        --no-omlx
   --no-forward-omlx         --bidirectional           --local-host <name>
   --local-user <user>       --peer <host[:user]>      --role <host|client>
-  --with-sudo               --skip-ssh-test           --non-interactive`);
+  --with-sudo               --skip-ssh-test           --non-interactive
+  --ssh-alias <host>        (access mode: existing SSH host to reuse)`);
 }
 
 function printConfigGuide(schema) {
@@ -1182,6 +1183,56 @@ async function main() {
     return;
   }
 
+  if (mode === "access") {
+    const baseDir = SCRIPT_DIR || process.cwd();
+    const localCompaniesPath = join(baseDir, "companies.local.json");
+    const fallbackCompaniesPath = join(baseDir, "companies.json");
+    const companiesPath = existsSync(localCompaniesPath) ? localCompaniesPath : fallbackCompaniesPath;
+    const registry = existsSync(companiesPath) ? JSON.parse(readFileSync(companiesPath, "utf8")) : { companies: [] };
+    const slug = cli.flags.company || cfg.company || "";
+    const entry = (registry.companies || []).find((c) => c.slug === slug);
+    const company = slug || entry?.slug || ensureValue(cfg.company, "Company slug", "", true, cfg.nonInteractive);
+    const apex = cli.flags.apex || entry?.apex || cfg.apex || "";
+    const team = cli.flags.team || entry?.team || cfg.team || company;
+    const kcService = entry?.keychain_service || `${company}-cf-admin`;
+    const sshAlias = cli.flags["ssh-alias"] || entry?.ssh_alias || "";
+    const apps = entry?.apps || (apex ? [`https://admin.${apex}`, `https://mcp.${apex}`] : []);
+
+    validateSlug("company", company);
+    if (apex) validateSlug("apex", apex);
+    validateSlug("team", team);
+
+    section(`Access mode for company '${company}' (no tunnel; reuses existing SSH${sshAlias ? ` '${sshAlias}'` : ""})`);
+    ensureBrewPkg("cloudflared", "cloudflared");
+    const cfd = findCloudflared();
+    if (!cfd) die("cloudflared binary not found after install.");
+
+    const hasKc = sh(["security", "find-generic-password", "-s", kcService, "-a", userInfo().username, "-w"]).ok;
+    if (hasKc) checkPass(`Keychain '${kcService}' present`);
+    else checkSkip(`Keychain '${kcService}' not found (store via security add-generic-password -s '${kcService}' -a "$(id -un)" -w)`);
+
+    const binDir = join(homedir(), ".local", "bin");
+    mkdirSync(binDir, { recursive: true });
+    const logoutScript = join(binDir, `${company}-access-logout`);
+    writeFileSync(
+      logoutScript,
+      `#!/bin/sh\nset -e\nrm -f "$HOME/.cloudflared/"*"${apex}"* "$HOME/.cloudflared/"*"${team}.cloudflareaccess.com"*\necho "Logged out of Cloudflare Access for ${company} (${apex}). Other companies untouched."\n`,
+    );
+    chmodSync(logoutScript, 0o755);
+    checkPass(`Installed company-scoped logout helper: ${logoutScript}`);
+
+    for (const appUrl of apps) {
+      const tok = sh([cfd, "access", "token", `-app=${appUrl}`]);
+      if (tok.ok && tok.stdout.trim()) {
+        checkPass(`Cached Access token present for ${appUrl}`);
+      } else {
+        checkSkip(`No cached Access token for ${appUrl} — run: cloudflared access login ${appUrl}`);
+      }
+    }
+    printSummary();
+    return;
+  }
+
   if (mode === "client") {
     const targetHost = ensureValue(cfg.host, "Target host short name", "studio", true, cfg.nonInteractive);
     const apex = ensureValue(cfg.apex, "Company apex domain", "", true, cfg.nonInteractive);
@@ -1244,7 +1295,7 @@ async function main() {
     return;
   }
 
-  die(`Unknown mode '${mode}' (expected config, host, client, grok, or verify)`);
+  die(`Unknown mode '${mode}' (expected config, host, client, access, grok, or verify)`);
 }
 
 await main();
