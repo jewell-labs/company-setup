@@ -32,6 +32,12 @@ allow_external_auth = false
 managed_config = false
 subagent_model_inheritance = false
 
+[ui]
+kitty_keyboard = "query"
+
+[ui.notifications]
+condition = "always"
+
 [ui.status_line]
 type = "command"
 command = "__HOME__/.grok/statusline.sh"
