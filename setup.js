@@ -1417,6 +1417,7 @@ async function main() {
 
     configureSshClientPeer(targetHost, apex, targetUser, team, cfg.forwardOmlx, cfg.omlxPort, cfg.controlPersist);
     if (cfg.bidirectional) await setupInboundSshPeer(cfg);
+    updateAllPinnedPackages(homedir(), "client", false);
     await installGrokConfig(homedir(), cfg);
     section("Running post-setup client verification");
     await verifyClient(cfg);
@@ -1450,6 +1451,7 @@ async function main() {
       die("For full host provisioning, clone jewell-labs/company-setup or run `setup.sh host` which invokes the host bootstrap.");
     }
     const home = userHomeDir(cfg.user || userInfo().username);
+    updateAllPinnedPackages(home, "host", false);
     await installGrokConfig(home, cfg);
     for (const p of cfg.peers) {
       const [pHost, pUser] = p.includes(":") ? p.split(":", 2) : [p, p];

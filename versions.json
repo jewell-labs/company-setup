@@ -66,6 +66,33 @@
       "upstream": { "type": "github_release", "repo": "nodejs/node", "strip_prefix": "v" },
       "update_cmd": "brew upgrade node",
       "upgrade_hint": "brew upgrade node"
+    },
+    "agent-browser": {
+      "pinned": "0.45.0",
+      "command": ["agent-browser", "--version"],
+      "regex": "agent-browser\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "github_release", "repo": "vercel-labs/agent-browser", "strip_prefix": "v" },
+      "update_cmd": "brew list agent-browser >/dev/null 2>&1 && brew upgrade agent-browser || brew install agent-browser",
+      "upgrade_hint": "brew upgrade agent-browser || brew install agent-browser"
+    },
+    "appium": {
+      "pinned": "4.1.0",
+      "command": ["appium", "--version"],
+      "regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "npm", "package": "appium" },
+      "update_cmd": "npm install -g appium@__PINNED__",
+      "upgrade_hint": "npm install -g appium@__PINNED__"
+    },
+    "appium-xcuitest": {
+      "pinned": "13.9.1",
+      "command": ["appium", "driver", "list", "--installed", "--json"],
+      "regex": "\"pkgName\":\\s*\"appium-xcuitest-driver\",[\\s\\S]*?\"version\":\\s*\"([0-9]+\\.[0-9]+\\.[0-9]+)\"",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "npm", "package": "appium-xcuitest-driver" },
+      "update_cmd": "appium driver uninstall xcuitest >/dev/null 2>&1 || true; appium driver install xcuitest@__PINNED__",
+      "upgrade_hint": "appium driver install xcuitest@__PINNED__ (or appium driver update xcuitest)"
     }
   }
 }
