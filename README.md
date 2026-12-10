@@ -37,7 +37,14 @@ bun setup.js grok
 
 Installs and verifies the complete `~/.grok/` environment on any machine in ~1 second.
 
-### 4. Read-Only Verification
+### 4. Update & Verify All Pinned Packages (`versions.json`)
+
+```bash
+bun setup.js update --check   # Read-only: extract every package version via CLI and check against versions.json
+bun setup.js update           # Update any drifted package to versions.json and re-verify via CLI
+```
+
+### 5. Read-Only Verification
 
 ```bash
 bun setup.js verify --role host --non-interactive

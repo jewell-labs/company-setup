@@ -18,6 +18,7 @@
       "command": ["grok", "--version"],
       "regex": "grok\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
+      "update_cmd": "grok update",
       "upgrade_hint": "grok update"
     },
     "bun": {
@@ -26,6 +27,7 @@
       "regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "oven-sh/bun", "strip_prefix": "bun-v" },
+      "update_cmd": "brew upgrade oven-sh/tap/bun || bun upgrade",
       "upgrade_hint": "brew upgrade oven-sh/tap/bun || bun upgrade"
     },
     "cloudflared": {
@@ -34,6 +36,7 @@
       "regex": "version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "cloudflare/cloudflared", "strip_prefix": "" },
+      "update_cmd": "brew upgrade cloudflared",
       "upgrade_hint": "brew upgrade cloudflared"
     },
     "portless": {
@@ -43,7 +46,8 @@
       "required_on": ["host"],
       "optional_on_client": true,
       "upstream": { "type": "npm", "package": "portless" },
-      "upgrade_hint": "npm install -g portless@latest"
+      "update_cmd": "npm install -g portless@__PINNED__",
+      "upgrade_hint": "npm install -g portless@__PINNED__"
     },
     "omlx": {
       "pinned": "0.8.6rc1",
@@ -51,7 +55,8 @@
       "regex": "([0-9]+\\.[0-9]+\\.[0-9]+(?:[a-z0-9._-]+)?)",
       "required_on": ["host"],
       "optional_on_client": true,
-      "upgrade_hint": "Update oMLX venv in ~/.omlx"
+      "update_cmd": "__HOME__/.omlx/bin/pip install --upgrade omlx==__PINNED__",
+      "upgrade_hint": "Update oMLX venv in ~/.omlx to __PINNED__"
     },
     "node": {
       "pinned": "26.14.0",
@@ -59,6 +64,7 @@
       "regex": "v?([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "nodejs/node", "strip_prefix": "v" },
+      "update_cmd": "brew upgrade node",
       "upgrade_hint": "brew upgrade node"
     }
   }

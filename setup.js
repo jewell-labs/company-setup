@@ -210,7 +210,7 @@ function parseCliArgs(argv) {
   ]);
   const boolFlags = new Set([
     "no-omlx", "no-forward-omlx", "bidirectional", "keep-authorized-keys",
-    "force-omlx-config", "skip-ssh-test", "with-sudo", "non-interactive", "help", "h",
+    "force-omlx-config", "skip-ssh-test", "with-sudo", "non-interactive", "check", "help", "h",
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -223,7 +223,7 @@ function parseCliArgs(argv) {
       arg = arg.slice(0, idx);
     }
     if (!arg.startsWith("-")) {
-      if (!out.mode && ["host", "client", "access", "grok", "verify", "config"].includes(arg)) {
+      if (!out.mode && ["host", "client", "access", "grok", "update", "verify", "config"].includes(arg)) {
         out.mode = arg;
         continue;
       }
@@ -257,6 +257,7 @@ Modes:
   client    Configure a client Mac (~/.ssh/config short-lived Access certs + oMLX LocalForward,
             optional --bidirectional laptop-safe inbound SSH, deterministic ~/.grok).
   grok      Install/sync and verify deterministic ~/.grok (config.toml, omlx-local MCP, skill).
+  update    Update all packages to versions.json and verify every version via CLI (--check for read-only).
   verify    Read-only end-to-end verification (auto-detects host or client).
 
 Key options (override config.toml):
@@ -491,12 +492,107 @@ async function installGrokConfig(targetHome, cfg) {
   say("Installed deterministic ~/.grok/config.toml, omlx-local MCP, local-first-coding skill, versions.json, SessionStart version-check hook, and custom statusline.");
 }
 
-function grokPinSpec() {
+function loadVersionsLock() {
   const pinPath = join(SCRIPT_DIR || process.cwd(), "versions.json");
-  const lock = JSON.parse(readFileSync(pinPath, "utf8"));
+  return JSON.parse(readFileSync(pinPath, "utf8"));
+}
+
+function grokPinSpec() {
+  const lock = loadVersionsLock();
   const spec = lock?.packages?.grok;
-  if (!spec?.pinned) die(`versions.json has no packages.grok.pinned (${pinPath})`);
+  if (!spec?.pinned) die("versions.json has no packages.grok.pinned");
   return spec;
+}
+
+function extractPackageVersion(name, spec, targetHome) {
+  const cmd = (spec.command || []).map((c) => c.replaceAll("__HOME__", targetHome));
+  if (name === "grok") {
+    const bin = grokBinary(targetHome);
+    if (bin) cmd[0] = bin;
+  }
+  let r;
+  try {
+    r = sh(cmd);
+  } catch {
+    return { ok: false, version: "", raw: "" };
+  }
+  const raw = `${r.stdout}\n${r.stderr}`.trim();
+  if (!r.ok) return { ok: false, version: "", raw };
+  const m = raw.match(new RegExp(spec.regex));
+  return { ok: Boolean(m?.[1]), version: m ? m[1].trim() : "", raw };
+}
+
+function versionMatchesSpec(spec, extracted) {
+  if (!extracted.ok || extracted.version !== spec.pinned) return false;
+  if (spec.public_stable && !extracted.raw.includes(`public ${spec.public_stable}`)) return false;
+  return true;
+}
+
+function detectRole(targetHome, overrideRole) {
+  if (overrideRole === "host" || overrideRole === "client") return overrideRole;
+  return existsSync(join(targetHome, ".omlx", "bin", "omlx")) ? "host" : "client";
+}
+
+function verifyAllPinnedVersions(targetHome, roleOverride = "") {
+  const lock = loadVersionsLock();
+  const role = detectRole(targetHome, roleOverride);
+  for (const [name, spec] of Object.entries(lock.packages || {})) {
+    const optionalHere = role !== "host" && Boolean(spec.optional_on_client);
+    const ex = extractPackageVersion(name, spec, targetHome);
+    if (!ex.ok) {
+      if (optionalHere) checkSkip(`${name}: not installed (optional on client; pinned ${spec.pinned})`);
+      else checkFail(`${name}: NOT INSTALLED (pinned ${spec.pinned})`);
+      continue;
+    }
+    if (versionMatchesSpec(spec, ex)) {
+      const extra = spec.public_stable ? ` (public ${spec.public_stable})` : "";
+      checkPass(`${name} ${ex.version}${extra} matches versions.json`);
+    } else {
+      const hint = (spec.upgrade_hint || "").replaceAll("__PINNED__", spec.pinned);
+      checkFail(`${name} ${ex.version} != pinned ${spec.pinned}${spec.public_stable ? ` public ${spec.public_stable}` : ""} (run: ${hint || "bun setup.js update"})`);
+    }
+  }
+}
+
+function updateAllPinnedPackages(targetHome, roleOverride = "", checkOnly = false) {
+  const lock = loadVersionsLock();
+  const role = detectRole(targetHome, roleOverride);
+  section(`${checkOnly ? "Checking" : "Updating"} all pinned packages against versions.json (role: ${role})`);
+  for (const [name, spec] of Object.entries(lock.packages || {})) {
+    const optionalHere = role !== "host" && Boolean(spec.optional_on_client);
+    const before = extractPackageVersion(name, spec, targetHome);
+    if (!before.ok && optionalHere) {
+      checkSkip(`${name}: not installed (optional on client; pinned ${spec.pinned})`);
+      continue;
+    }
+    if (versionMatchesSpec(spec, before)) {
+      const extra = spec.public_stable ? ` (public ${spec.public_stable})` : "";
+      checkPass(`${name} ${before.version}${extra} already matches versions.json`);
+      continue;
+    }
+    if (checkOnly) {
+      checkFail(`${name}: installed=${before.version || "missing"} != pinned=${spec.pinned} (run: bun setup.js update)`);
+      continue;
+    }
+    const updateCmd = (spec.update_cmd || "").replaceAll("__PINNED__", spec.pinned).replaceAll("__HOME__", targetHome);
+    if (!updateCmd) {
+      checkFail(`${name}: installed=${before.version || "missing"} != pinned=${spec.pinned} (no update_cmd in versions.json)`);
+      continue;
+    }
+    say(`  -> updating ${name} (${before.version || "missing"} -> ${spec.pinned}): ${updateCmd}`);
+    const run = sh(["bash", "-lc", updateCmd], { inherit: true });
+    if (!run.ok) {
+      checkFail(`${name}: update command exited ${run.code}`);
+      continue;
+    }
+    const after = extractPackageVersion(name, spec, targetHome);
+    if (versionMatchesSpec(spec, after)) {
+      const extra = spec.public_stable ? ` (public ${spec.public_stable})` : "";
+      checkPass(`${name} updated and verified via CLI: ${after.version}${extra}`);
+    } else {
+      checkFail(`${name}: after update, CLI reported '${after.version || "missing"}' != pinned '${spec.pinned}'`);
+    }
+  }
 }
 
 function grokBinary(targetHome) {
@@ -610,14 +706,7 @@ function verifyGrokConfig(targetHome, omlxPort) {
   if (existsSync(versionsPath)) checkPass(`${versionsPath} present`);
   else checkFail(`${versionsPath} missing`);
 
-  const pin = grokPinSpec();
-  const grokText = grokVersionText(grokBinary(targetHome));
-  const grokGot = (grokText.match(/grok\s+([0-9]+\.[0-9]+\.[0-9]+)/) || [])[1] || "";
-  if (grokGot === pin.pinned && (!pin.public_stable || grokText.includes(`public ${pin.public_stable}`))) {
-    checkPass(`grok ${grokGot} (public ${pin.public_stable}) matches versions.json`);
-  } else {
-    checkFail(`grok ${grokGot || "missing"} != pin ${pin.pinned} public ${pin.public_stable || ""} (${grokText.trim()})`);
-  }
+  verifyAllPinnedVersions(targetHome);
 
   if (existsSync(hookScriptPath) && (statSync(hookScriptPath).mode & 0o111) !== 0) {
     const r = sh([process.execPath, hookScriptPath], { env: { SKIP_UPSTREAM_CHECK: "1" } });
@@ -1246,6 +1335,17 @@ async function main() {
     await installGrokConfig(homedir(), cfg);
     section("Verifying deterministic Grok Build setup");
     verifyGrokConfig(homedir(), cfg.omlxPort);
+    printSummary();
+    return;
+  }
+
+  if (mode === "update") {
+    const checkOnly = Boolean(cli.flags.check);
+    const role = cli.flags.role || "";
+    updateAllPinnedPackages(homedir(), role, checkOnly);
+    if (!checkOnly) {
+      await installGrokConfig(homedir(), cfg);
+    }
     printSummary();
     return;
   }
