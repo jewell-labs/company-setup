@@ -32,9 +32,6 @@ allow_external_auth = false
 managed_config = false
 subagent_model_inheritance = false
 
-[ui]
-kitty_keyboard = "query"
-
 [ui.notifications]
 condition = "always"
 
@@ -265,6 +262,7 @@ tool_timeout_sec = 300
 # UI & session preferences
 # ---------------------------------------------------------------------------
 [ui]
+kitty_keyboard = "query"
 permission_mode = "auto"
 tool_call_density = "detailed"
 turn_token_count = false
