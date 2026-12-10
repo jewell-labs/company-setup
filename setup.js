@@ -487,7 +487,65 @@ async function installGrokConfig(targetHome, cfg) {
   copyFileSync(localCoderAgentSrc, dstLocalCoderAgent);
   chmodSync(dstLocalCoderAgent, 0o644);
 
+  ensurePinnedGrok(targetHome, dstCfg, rendered);
   say("Installed deterministic ~/.grok/config.toml, omlx-local MCP, local-first-coding skill, versions.json, SessionStart version-check hook, and custom statusline.");
+}
+
+function grokPinSpec() {
+  const pinPath = join(SCRIPT_DIR || process.cwd(), "versions.json");
+  const lock = JSON.parse(readFileSync(pinPath, "utf8"));
+  const spec = lock?.packages?.grok;
+  if (!spec?.pinned) die(`versions.json has no packages.grok.pinned (${pinPath})`);
+  return spec;
+}
+
+function grokBinary(targetHome) {
+  return [join(targetHome, ".grok", "bin", "grok"), join(targetHome, ".local", "bin", "grok")].find((p) => existsSync(p)) || "";
+}
+
+function grokVersionText(bin) {
+  if (!bin) return "";
+  const r = sh([bin, "--version"]);
+  return `${r.stdout}\n${r.stderr}`;
+}
+
+function ensurePinnedGrok(targetHome, dstCfg, rendered) {
+  const spec = grokPinSpec();
+  const pointer = sh(["curl", "-fsSL", "--max-time", "20", "https://x.ai/cli/stable"]);
+  const stable = pointer.ok ? pointer.stdout.trim().split(/\s+/)[0] : "";
+  if (!stable) {
+    checkWarn("Could not read https://x.ai/cli/stable; installing the versions.json pin only");
+  } else if (spec.public_stable && stable !== spec.public_stable) {
+    die(`https://x.ai/cli/stable is ${stable}; versions.json public_stable is ${spec.public_stable}. Pin that stable release, then rerun.`);
+  }
+
+  let bin = grokBinary(targetHome);
+  if (!bin) {
+    section(`Installing latest stable Grok (pin ${spec.pinned}, public ${spec.public_stable || "unset"})`);
+    const inst = sh(["bash", "-lc", "curl -fsSL https://x.ai/cli/install.sh | bash"], { inherit: true });
+    if (!inst.ok) die("Grok stable installer failed");
+    writeFileSync(dstCfg, rendered, "utf8");
+    chmodSync(dstCfg, 0o600);
+    bin = grokBinary(targetHome);
+  }
+  if (!bin) die("grok binary not found after install");
+
+  const upd = sh([bin, "update"], { inherit: true });
+  if (!upd.ok) die("grok update failed");
+  if (readFileSync(dstCfg, "utf8") !== rendered) {
+    writeFileSync(dstCfg, rendered, "utf8");
+    chmodSync(dstCfg, 0o600);
+  }
+
+  const text = grokVersionText(bin);
+  const got = (text.match(/grok\s+([0-9]+\.[0-9]+\.[0-9]+)/) || [])[1] || "";
+  if (got !== spec.pinned) {
+    die(`grok ${got || "unknown"} != versions.json pin ${spec.pinned} (${text.trim()})`);
+  }
+  if (spec.public_stable && !text.includes(`public ${spec.public_stable}`)) {
+    die(`grok ${got} does not report public ${spec.public_stable}: ${text.trim()}`);
+  }
+  checkPass(`grok ${got} (public ${spec.public_stable}) matches versions.json`);
 }
 
 function verifyGrokConfig(targetHome, omlxPort) {
@@ -551,6 +609,15 @@ function verifyGrokConfig(targetHome, omlxPort) {
 
   if (existsSync(versionsPath)) checkPass(`${versionsPath} present`);
   else checkFail(`${versionsPath} missing`);
+
+  const pin = grokPinSpec();
+  const grokText = grokVersionText(grokBinary(targetHome));
+  const grokGot = (grokText.match(/grok\s+([0-9]+\.[0-9]+\.[0-9]+)/) || [])[1] || "";
+  if (grokGot === pin.pinned && (!pin.public_stable || grokText.includes(`public ${pin.public_stable}`))) {
+    checkPass(`grok ${grokGot} (public ${pin.public_stable}) matches versions.json`);
+  } else {
+    checkFail(`grok ${grokGot || "missing"} != pin ${pin.pinned} public ${pin.public_stable || ""} (${grokText.trim()})`);
+  }
 
   if (existsSync(hookScriptPath) && (statSync(hookScriptPath).mode & 0o111) !== 0) {
     const r = sh([process.execPath, hookScriptPath], { env: { SKIP_UPSTREAM_CHECK: "1" } });
