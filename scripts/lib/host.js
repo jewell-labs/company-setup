@@ -235,6 +235,8 @@ export async function runHostSetup(cfg) {
   const tunnelRunner = join(tunnelDir, "run-tunnel.sh");
   const tunnelHashBefore = sha256Files([tunnelRunner, join(tunnelDir, "tunnel.token")]);
 
+  const sshCaStageDir = join(WORK_DIR, "ssh-ca");
+  let caInstallerPath = "";
   try {
     const result = await provisionCloudflareAccess({
       token,
@@ -249,7 +251,9 @@ export async function runHostSetup(cfg) {
       omlxHost: cfg.omlxEnabled ? cfg.omlxHost : "",
       omlxPort: String(cfg.omlxPort),
       skipLaunchAgent: true,
+      stageDir: sshCaStageDir,
     });
+    caInstallerPath = result.summary.ssh_ca.installer;
     say(formatProvisionSummaryText({ ...result, host: hostName, sshUser }));
   } catch (err) {
     die(`Cloudflare Tunnel / Access provisioning failed: ${err?.message || err}`);
@@ -431,7 +435,7 @@ export async function runHostSetup(cfg) {
     }
   }
 
-  if (!sh(["sudo", join(tunnelDir, "install-ssh-ca.sh")], { inherit: true }).ok) {
+  if (!sh(["sudo", caInstallerPath], { inherit: true }).ok) {
     die("install-ssh-ca.sh failed.");
   }
 

@@ -179,6 +179,8 @@ export async function setupInboundSshPeer(cfg) {
   const runner = join(tunnelDir, "run-tunnel.sh");
   const hashBefore = sha256Files([runner, join(tunnelDir, "tunnel.token")]);
 
+  const sshCaStageDir = join(WORK_DIR, "ssh-ca");
+  let caInstallerPath = "";
   try {
     const result = await provisionCloudflareAccess({
       token,
@@ -193,7 +195,9 @@ export async function setupInboundSshPeer(cfg) {
       omlxHost: "",
       omlxPort: String(cfg.omlxPort),
       skipLaunchAgent: true,
+      stageDir: sshCaStageDir,
     });
+    caInstallerPath = result.summary.ssh_ca.installer;
     say(formatProvisionSummaryText({ ...result, host: localHost, sshUser: localUser }));
   } catch (err) {
     die(`Cloudflare inbound SSH provisioning failed: ${err?.message || err}`);
@@ -242,7 +246,7 @@ export async function setupInboundSshPeer(cfg) {
     }
   }
 
-  if (!sh(["sudo", join(tunnelDir, "install-ssh-ca.sh")], { inherit: true }).ok) die("install-ssh-ca.sh failed.");
+  if (!sh(["sudo", caInstallerPath], { inherit: true }).ok) die("install-ssh-ca.sh failed.");
   reloadDaemonIfNeeded(plistPath, label, tunnelChanged, false);
 
   const authKeys = join(localHome, ".ssh", "authorized_keys");

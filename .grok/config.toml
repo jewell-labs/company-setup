@@ -43,9 +43,17 @@ refresh_interval = 2
 
 [permission]
 allow = [
-  # Bun + JS runtime & tooling (primary stack)
-  "Bash(bun *)",
-  "Bash(bunx *)",
+  # Narrow, safe Bun + JS verification & lint commands (general bun/bunx require ask; inline eval denied)
+  "Bash(bun --version)",
+  "Bash(bun test*)",
+  "Bash(bun run test*)",
+  "Bash(bun run lint*)",
+  "Bash(bun run typecheck*)",
+  "Bash(bun run build*)",
+  "Bash(bun scripts/pre-commit-check.js*)",
+  "Bash(bunx oxlint *)",
+  "Bash(bunx wrangler types --check*)",
+  "Bash(bunx wrangler deploy --dry-run*)",
   "Bash(oxlint *)",
 
   # Semantic VCS & entity-level code intelligence (Ataraxy-Labs/sem — local only)
@@ -120,6 +128,10 @@ allow = [
 ]
 
 ask = [
+  # General script/package execution (requires prompt so arbitrary code cannot bypass deny rules)
+  "Bash(bun *)",
+  "Bash(bunx *)",
+
   # Pushing directly to main/master (agents should normally push feature/PR branches)
   "Bash(git push origin main*)",
   "Bash(git push origin master*)",
@@ -147,6 +159,12 @@ ask = [
 ]
 
 deny = [
+  # Block inline arbitrary eval via bun that could bypass Read() secret deny rules
+  "Bash(bun -e *)",
+  "Bash(bun --eval *)",
+  "Bash(bun -p *)",
+  "Bash(bun --print *)",
+
   # Enforce Bun + JS only (never use python3, node, pnpm, yarn, uv, pip)
   "Bash(python *)",
   "Bash(python3 *)",
@@ -162,6 +180,18 @@ deny = [
   "Bash(pip3 *)",
   "Bash(pipx *)",
   "Bash(poetry *)",
+
+  # Dangerous Git flags permitting arbitrary command execution or out-of-repo file reads
+  "Bash(git rebase *--exec*)",
+  "Bash(git rebase *-x *)",
+  "Bash(git *--upload-pack*)",
+  "Bash(git *--receive-pack*)",
+  "Bash(git *--exec-path*)",
+  "Bash(git diff*--no-index*)",
+  "Bash(git -c *)",
+  "Bash(git * -c *)",
+  "Bash(git --config-env*)",
+  "Bash(git * --config-env*)",
 
   # Destructive Git (use --force-with-lease on feature branches instead of --force / -f)
   "Bash(git push --force *)",

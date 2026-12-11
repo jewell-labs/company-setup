@@ -7,7 +7,7 @@
  */
 
 import { chmodSync, mkdirSync } from "node:fs";
-import { userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { checkFail, checkPass, findCloudflared, sh, shQuote, userHomeDir, writeIfChanged } from "./common.js";
 
@@ -364,6 +364,7 @@ function installLocal({
   caPub,
   binary,
   skipLaunchAgent = false,
+  stageDir = "",
 }) {
   const hostname = `${host}.${apex}`;
   const homeDir = userHomeDir(sshUser);
@@ -380,12 +381,19 @@ function installLocal({
   const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
   changed = writeIfChanged(runner, script, 0o755) || changed;
 
-  writeIfChanged(join(cfg, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644);
+  // Stage root-executed SSH CA installer and /etc/ssh/ inputs strictly inside an
+  // invoker-owned 0700 directory (e.g. WORK_DIR or invoking admin's ~/.config),
+  // NEVER inside sshUser's writable home directory.
+  const caStageDir = stageDir || join(homedir(), ".config", company, `${host}-ssh-ca-stage`);
+  mkdirSync(caStageDir, { recursive: true, mode: 0o700 });
+  chmodSync(caStageDir, 0o700);
+
+  writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644);
   const principalsBody =
     `# Cloudflare Access identities allowed to log in as ${sshUser} via short-lived SSH certs.\n` +
     emailPrincipals(emails).join("\n") +
     "\n";
-  writeIfChanged(join(cfg, `auth_principals-${sshUser}`), principalsBody, 0o644);
+  writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644);
 
   const sshdDropin = [
     "# Trust Cloudflare Access short-lived SSH certificates (managed by company-setup CLOUDFLARE.md)",
@@ -397,9 +405,9 @@ function installLocal({
     "AuthorizedKeysFile none",
     "",
   ].join("\n");
-  writeIfChanged(join(cfg, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644);
+  writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644);
 
-  const caInstaller = join(cfg, "install-ssh-ca.sh");
+  const caInstaller = join(caStageDir, "install-ssh-ca.sh");
   const caInstallerBody = `#!/bin/zsh
 set -euo pipefail
 
@@ -408,8 +416,21 @@ if [[ "$(id -u)" -ne 0 ]]; then
   exit 1
 fi
 
-STAGE=${shQuote(cfg)}
+STAGE=${shQuote(caStageDir)}
 SSH_USER=${shQuote(sshUser)}
+ALLOWED_UID="\${SUDO_UID:-0}"
+
+for p in "$STAGE" "$STAGE/cloudflare-access-ca.pub" "$STAGE/auth_principals-$SSH_USER" "$STAGE/300-cloudflare-ssh-ca.conf"; do
+  if [[ -L "$p" ]]; then
+    echo "Refusing symlinked staging path: $p" >&2
+    exit 1
+  fi
+  OWNER_UID="$(stat -f '%u' "$p" 2>/dev/null || stat -c '%u' "$p")"
+  if [[ "$OWNER_UID" != "0" && "$OWNER_UID" != "$ALLOWED_UID" ]]; then
+    echo "Refusing staging path not owned by root or invoking admin ($ALLOWED_UID): $p (owner $OWNER_UID)" >&2
+    exit 1
+  fi
+done
 
 echo "==> 1. Installing Cloudflare Access SSH CA and principal map"
 install -d -o root -g wheel -m 755 /etc/ssh/auth_principals
@@ -436,7 +457,7 @@ sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysf
 
 echo "==> Done. macOS sshd is socket-activated, so new connections use the updated config without a reload."
 `;
-  writeIfChanged(caInstaller, caInstallerBody, 0o755);
+  writeIfChanged(caInstaller, caInstallerBody, 0o700);
 
   let agent = "skipped (LaunchDaemon managed)";
   if (!skipLaunchAgent) {
@@ -500,6 +521,7 @@ export async function provisionCloudflareAccess({
   omlxHost = "",
   omlxPort = "8000",
   skipLaunchAgent = false,
+  stageDir = "",
   onStep = () => {},
 }) {
   const emailList = Array.isArray(emails)
@@ -530,7 +552,13 @@ export async function provisionCloudflareAccess({
 
   onStep("ensure_dns_and_access", { sshHostname });
   const dnsState = await ensureDns(token, zoneId, sshHostname, tunnelId);
-  const [accessState, appId] = await ensureAccess(token, account, sshHostname, `${host}-ssh`, emailList, { emailDomain });
+  // Intentionally omit emailDomain on the SSH Access app: Cloudflare Access SSH
+  // certificates authorize by email local-part only against /etc/ssh/auth_principals,
+  // so allowing an entire domain could let an unlisted domain user collide with an
+  // external email's local part. Authorize only explicit emailList entries for SSH.
+  const [accessState, appId] = await ensureAccess(token, account, sshHostname, `${host}-ssh`, emailList, {
+    emailDomain: "",
+  });
   const [caState, caPub] = await ensureSshCa(token, account, appId);
   const orgState = await ensureOrgSession(token, account);
 
@@ -559,6 +587,7 @@ export async function provisionCloudflareAccess({
     caPub,
     binary,
     skipLaunchAgent,
+    stageDir,
   });
 
   return {

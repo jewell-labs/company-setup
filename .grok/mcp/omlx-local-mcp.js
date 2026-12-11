@@ -155,7 +155,69 @@ async function toolUnloadLocalModel(args) {
   return { model_id: modelId, result: res };
 }
 
+let HTTP_MODE = false;
+
+const CHILD_ENV_ALLOWLIST = [
+  "PATH",
+  "HOME",
+  "USER",
+  "LOGNAME",
+  "SHELL",
+  "TERM",
+  "LANG",
+  "LC_ALL",
+  "TMPDIR",
+  "OMLX_BASE_URL",
+  "GROK_HOME",
+];
+
+function buildSafeChildEnv(timeoutSecs) {
+  const env = {
+    GROK_CONFIG: JSON.stringify({ models: { inference_idle_timeout_secs: Math.max(120, timeoutSecs) } }),
+  };
+  for (const key of CHILD_ENV_ALLOWLIST) {
+    if (process.env[key] !== undefined) env[key] = process.env[key];
+  }
+  return env;
+}
+
+/**
+ * Confine directory arguments in MCP tools strictly inside an explicit workspace root
+ * (never $HOME or `/`), checking lexical confinement and secret denylists BEFORE
+ * probing filesystem existence.
+ */
+function resolveSafeLocalDir(inputDir) {
+  const rawRoot = process.env.OMLX_ALLOWED_ROOT || process.cwd();
+  const allowedRoot = realpathSync(rawRoot);
+  const realHome = realpathSync(homedir());
+  if (allowedRoot === "/" || allowedRoot === realHome) {
+    throw new Error("Refusing local workspace access when root is $HOME or '/'; set OMLX_ALLOWED_ROOT to a project directory.");
+  }
+
+  const target = inputDir ? String(inputDir).trim() : "";
+  const candidateAbs = target ? resolve(allowedRoot, target) : allowedRoot;
+  if (!isSubpath(allowedRoot, candidateAbs) || isDeniedSecretPath(candidateAbs)) {
+    throw new Error(`Access denied for directory: ${inputDir || "."}`);
+  }
+  if (!existsSync(candidateAbs)) {
+    throw new Error(`Access denied or directory not found: ${inputDir || "."}`);
+  }
+
+  const realDir = realpathSync(candidateAbs);
+  if (!isSubpath(allowedRoot, realDir) || isDeniedSecretPath(realDir)) {
+    throw new Error(`Access denied for directory: ${inputDir || "."}`);
+  }
+  if (!statSync(realDir).isDirectory()) {
+    throw new Error(`Not a directory: ${inputDir || "."}`);
+  }
+  return realDir;
+}
+
 async function toolRunLocalCoder(args) {
+  if (HTTP_MODE) {
+    throw new Error("run_local_coder is disabled in --http mode for security (use stdio locally).");
+  }
+
   const prompt = String(args?.prompt || "").trim();
   if (!prompt) throw new Error("prompt is required");
 
@@ -166,10 +228,7 @@ async function toolRunLocalCoder(args) {
     );
   }
 
-  const cwd = String(args?.cwd || process.cwd()).trim() || process.cwd();
-  if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
-    throw new Error(`cwd does not exist or is not a directory: ${cwd}`);
-  }
+  const cwd = resolveSafeLocalDir(args?.cwd);
 
   const maxTurns = Math.max(1, Math.min(20, Number.parseInt(String(args?.max_turns ?? 6), 10) || 6));
   const timeoutSecs = Math.max(15, Math.min(600, Number.parseInt(String(args?.timeout_secs ?? 180), 10) || 180));
@@ -184,17 +243,14 @@ async function toolRunLocalCoder(args) {
     "--cwd",
     cwd,
     "--permission-mode",
-    "bypassPermissions",
+    "auto",
     "--no-subagents",
     "--no-memory",
     "--max-turns",
     String(maxTurns),
   ];
 
-  const env = {
-    ...process.env,
-    GROK_CONFIG: JSON.stringify({ models: { inference_idle_timeout_secs: Math.max(120, timeoutSecs) } }),
-  };
+  const env = buildSafeChildEnv(timeoutSecs);
 
   const t0 = performance.now();
   const proc = Bun.spawnSync(cmd, {
@@ -672,7 +728,38 @@ function timingSafeEqualStr(a, b) {
   return diff === 0;
 }
 
+async function readBoundedBodyText(req, maxBytes) {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        try { await reader.cancel(); } catch {}
+        const err = new Error("Payload too large");
+        err.status = 413;
+        throw err;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try { reader.releaseLock(); } catch {}
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return new TextDecoder().decode(merged);
+}
+
 function runHttp(host, port) {
+  HTTP_MODE = true;
   const expectedToken = (process.env.MCP_HTTP_TOKEN || "").trim();
   if (!expectedToken) {
     console.error(`[${SERVER_NAME}] Refusing --http mode without MCP_HTTP_TOKEN set (fail-closed).`);
@@ -725,12 +812,12 @@ function runHttp(host, port) {
         }
         let msg;
         try {
-          const text = await req.text();
-          if (new TextEncoder().encode(text).byteLength > MAX_HTTP_BODY_BYTES) {
-            return Response.json({ error: "Payload too large" }, { status: 413 });
-          }
+          const text = await readBoundedBodyText(req, MAX_HTTP_BODY_BYTES);
           msg = JSON.parse(text);
         } catch (e) {
+          if (e?.status === 413) {
+            return Response.json({ error: "Payload too large" }, { status: 413 });
+          }
           return Response.json(
             { jsonrpc: "2.0", id: null, error: { code: -32700, message: String(e) } },
             { status: 400 }

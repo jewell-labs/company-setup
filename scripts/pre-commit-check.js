@@ -173,14 +173,19 @@ function buildRules(dynamicTerms) {
 function getFiles(mode) {
   const args =
     mode === "all"
-      ? ["git", "ls-files", "--cached", "--others", "--exclude-standard"]
-      : ["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR"];
+      ? ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
+      : ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"];
   const r = sh(args);
-  if (!r.ok) return [];
-  return r.stdout
-    .split("\n")
-    .map((s) => s.trim())
-    .filter(Boolean);
+  if (!r.ok) {
+    emit("error", { check: "pre-commit-hygiene", mode, message: `Git file enumeration failed: ${args.join(" ")}` });
+    process.exit(1);
+  }
+  return r.stdout.split("\0").filter(Boolean);
+}
+
+function isGitSubmodule(file) {
+  const r = sh(["git", "ls-files", "--stage", "-z", "--", file]);
+  return r.ok && r.stdout.startsWith("160000 ");
 }
 
 function checkEmails(line) {
@@ -221,14 +226,36 @@ function main() {
     let text;
     try {
       if (mode === "staged") {
+        if (isGitSubmodule(file)) continue;
         // Read directly from the Git index blob (never working tree) to prevent TOCTOU bypasses.
         const blob = sh(["git", "show", `:${file}`]);
-        if (!blob.ok) continue;
+        if (!blob.ok) {
+          const v = {
+            file,
+            line: 0,
+            rule: "unreadable-staged-blob",
+            category: "integrity",
+            message: `Failed to read staged Git blob for: ${file} (fail-closed)`,
+          };
+          violations.push(v);
+          emit("violation", v);
+          continue;
+        }
         text = blob.stdout;
       } else {
         text = readFileSync(file, "utf8");
       }
-    } catch {
+    } catch (err) {
+      if (mode === "all" && err?.code === "EISDIR") continue;
+      const v = {
+        file,
+        line: 0,
+        rule: "unreadable-file",
+        category: "integrity",
+        message: `Failed to read file ${file}: ${err?.message || err} (fail-closed)`,
+      };
+      violations.push(v);
+      emit("violation", v);
       continue;
     }
     if (text.includes("\0")) continue;

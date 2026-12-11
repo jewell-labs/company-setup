@@ -56,13 +56,17 @@ function parseArgs(argv = process.argv.slice(2)) {
 }
 
 function listScanFiles(targetDir, includeRules) {
-  const r = Bun.spawnSync(["git", "ls-files", "--cached", "--others", "--exclude-standard"], {
+  const r = Bun.spawnSync(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
     cwd: targetDir,
     stdout: "pipe",
     stderr: "pipe",
   });
-  if (r.exitCode !== 0) return [];
-  const raw = new TextDecoder().decode(r.stdout || new Uint8Array()).trim().split("\n").filter(Boolean);
+  if (r.exitCode !== 0) {
+    const errMsg = new TextDecoder().decode(r.stderr || new Uint8Array()).trim() || `exit ${r.exitCode}`;
+    emit("error", { tool: "scan-rules", message: `git ls-files failed (fail-closed): ${errMsg}` });
+    process.exit(1);
+  }
+  const raw = new TextDecoder().decode(r.stdout || new Uint8Array()).split("\0").filter(Boolean);
   return raw.filter((rel) => {
     if (!includeRules && rel.startsWith(".agents/rules/")) return false;
     if (BINARY_EXTS.has(extname(rel).toLowerCase())) return false;
@@ -147,6 +151,7 @@ async function main() {
   const tAll = Date.now();
   const results = [];
   const badFiles = [];
+  let readErrors = 0;
 
   for (let i = 0; i < files.length; i++) {
     const rel = files[i];
@@ -154,7 +159,9 @@ async function main() {
     let content = "";
     try {
       content = readFileSync(full, "utf8");
-    } catch {
+    } catch (err) {
+      readErrors += 1;
+      emit("error", { tool: "scan-rules", file: rel, error: `Failed to read file (fail-closed): ${err?.message || err}` });
       continue;
     }
     if (content.includes("\u0000")) continue; // skip binary content
@@ -200,9 +207,11 @@ async function main() {
     scanned: results.length,
     compliant: results.length - badFiles.length,
     bad_count: badFiles.length,
+    read_errors: readErrors,
     duration_ms: Date.now() - tAll,
     bad_files: badFiles.map((f) => ({ file: f.file, follows: f.follows, prob: f.prob, p_violates: f.p_violates })),
   });
+  if (readErrors > 0) process.exit(1);
 }
 
 main();
