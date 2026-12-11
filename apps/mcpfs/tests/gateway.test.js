@@ -272,6 +272,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     const loc = new URL(postResp.headers.get("location"));
     const code = loc.searchParams.get("code");
     expect(code).toBeTruthy();
+    expect(loc.searchParams.get("iss")).toBe(BASE_URL);
 
     // Step 3: POST /oauth/token with PKCE code_verifier
     const tokResp = await fetch(`${BASE_URL}/oauth/token`, {
@@ -301,6 +302,36 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     const spaFallback = await fetch(`${BASE_URL}/activity/live`);
     expect(spaFallback.status).toBe(200);
     expect(await spaFallback.text()).toContain("mcpfs Central Gateway");
+  });
+
+  test("MCP 2026-07-28 OAuth discovery (PRM, AS iss support, 401 WWW-Authenticate)", async () => {
+    for (const path of ["/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp"]) {
+      const prmResp = await fetch(`${BASE_URL}${path}`, { headers: { "X-Request-Id": "req-prm-1" } });
+      expect(prmResp.status).toBe(200);
+      expect(prmResp.headers.get("x-request-id")).toBe("req-prm-1");
+      expect(await prmResp.json()).toEqual({
+        resource: `${BASE_URL}/mcp`,
+        authorization_servers: [BASE_URL],
+        bearer_methods_supported: ["header"],
+      });
+    }
+
+    const asResp = await fetch(`${BASE_URL}/.well-known/oauth-authorization-server`);
+    expect(asResp.status).toBe(200);
+    const asMeta = await asResp.json();
+    expect(asMeta.issuer).toBe(BASE_URL);
+    expect(asMeta.authorization_response_iss_parameter_supported).toBe(true);
+
+    const unauthMcp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Request-Id": "req-unauth-1" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize" }),
+    });
+    expect(unauthMcp.status).toBe(401);
+    expect(unauthMcp.headers.get("x-request-id")).toBe("req-unauth-1");
+    expect(unauthMcp.headers.get("www-authenticate")).toBe(
+      `Bearer resource_metadata="${BASE_URL}/.well-known/oauth-protected-resource"`
+    );
   });
 
   test("OAuth 2.1 enforces verified JWT (rejects spoofed Cf-Access-Authenticated-User-Email), ALLOWED_EMAILS (I14), PKCE, and multi-rotation reuse revocation", async () => {

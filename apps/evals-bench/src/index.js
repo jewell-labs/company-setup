@@ -23,7 +23,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import { EVALS_CATALOG, buildDashboardSpec } from "./catalog.js";
-import { handlePlaygroundRun, handleSystemOneDecide } from "./handlers.js";
+import { handleMcpRequest, handlePlaygroundRun, handleSystemOneDecide } from "./handlers.js";
 import { aggregateModelStats, normalizeModel, recommendForCategory } from "./routing.js";
 import {
   MAX_INGEST_BATCH,
@@ -32,6 +32,7 @@ import {
   checkIngestAuth,
   checkReadAuth,
   corsHeadersFor,
+  getRequestId,
   json,
   readBoundedBodyText,
   safeJsonParse,
@@ -280,6 +281,34 @@ export class EvalsHub extends DurableObject {
       return json(recommendForCategory(taskCategory, stats, { minSamples, minPassRate }), 200, cors);
     }
 
+    if (pathname === "/internal/routing-summary" && request.method === "GET") {
+      const category = (url.searchParams.get("category") || "").trim();
+      const countRow = this.sql.exec("SELECT COUNT(*) as total FROM eval_runs").one();
+      const totalRuns = Number(countRow?.total || 0);
+      if (category) {
+        const rows = this.sql.exec(
+          "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE task_category = ? ORDER BY ts_epoch_ms DESC LIMIT 500",
+          category
+        ).toArray();
+        const stats = aggregateModelStats(rows);
+        return json({
+          total_runs: totalRuns,
+          category,
+          recommendations: [recommendForCategory(category, stats)],
+        }, 200, cors);
+      }
+      const allRows = this.sql.exec(
+        "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs ORDER BY ts_epoch_ms DESC LIMIT 2000"
+      ).toArray();
+      const aggregatedStats = aggregateModelStats(allRows);
+      const categories = [...new Set(aggregatedStats.map((s) => s.task_category))].sort();
+      return json({
+        total_runs: totalRuns,
+        category: null,
+        recommendations: categories.map((cat) => recommendForCategory(cat, aggregatedStats)),
+      }, 200, cors);
+    }
+
     if (pathname === "/api/stream" && request.method === "GET") {
       if (this.subscribers.size >= MAX_SSE_SUBSCRIBERS) {
         return json({ error: "Too many active SSE subscribers" }, 429, cors);
@@ -311,25 +340,39 @@ export class EvalsHub extends DurableObject {
   }
 }
 
+function withRequestId(response, requestId) {
+  const next = new Response(response.body, response);
+  next.headers.set("X-Request-Id", requestId);
+  return next;
+}
+
 export default {
   async fetch(request, env) {
+    const requestId = getRequestId(request);
     const cors = corsHeadersFor(request, env);
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: cors });
+      return new Response(null, { status: 204, headers: { ...cors, "X-Request-Id": requestId } });
     }
 
     const url = new URL(request.url);
     const { pathname } = url;
 
     if (pathname === "/api/catalog" && request.method === "GET") {
-      return json(EVALS_CATALOG, 200, cors);
+      return json(EVALS_CATALOG, 200, cors, { "X-Request-Id": requestId });
     }
 
     const hubId = env.EVALS_HUB.idFromName("global");
     const hubStub = env.EVALS_HUB.get(hubId);
 
     if (pathname === "/health") {
-      return hubStub.fetch(request);
+      return withRequestId(await hubStub.fetch(request), requestId);
+    }
+
+    if (pathname === "/mcp" && request.method === "POST") {
+      if (!checkReadAuth(request, env)) {
+        return json({ error: "Unauthorized" }, 401, cors, { "X-Request-Id": requestId });
+      }
+      return await handleMcpRequest(request, env, hubStub, cors, requestId);
     }
 
     if (
@@ -339,26 +382,26 @@ export default {
       pathname === "/api/runs"
     ) {
       if (pathname === "/api/runs" && request.method === "POST") {
-        if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors);
+        if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors, { "X-Request-Id": requestId });
       } else if (!checkReadAuth(request, env)) {
-        return json({ error: "Unauthorized" }, 401, cors);
+        return json({ error: "Unauthorized" }, 401, cors, { "X-Request-Id": requestId });
       }
-      return hubStub.fetch(request);
+      return withRequestId(await hubStub.fetch(request), requestId);
     }
 
     if (pathname === "/api/playground/run" && request.method === "POST") {
-      if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors);
-      return handlePlaygroundRun(request, env, hubStub, cors);
+      if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors, { "X-Request-Id": requestId });
+      return withRequestId(await handlePlaygroundRun(request, env, hubStub, cors), requestId);
     }
 
     if (pathname === "/api/decide" && request.method === "POST") {
-      if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors);
-      return handleSystemOneDecide(request, env, cors);
+      if (!checkIngestAuth(request, env)) return json({ error: "Unauthorized" }, 401, cors, { "X-Request-Id": requestId });
+      return withRequestId(await handleSystemOneDecide(request, env, cors), requestId);
     }
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      return withRequestId(await env.ASSETS.fetch(request), requestId);
     }
-    return new Response("Not Found", { status: 404 });
+    return new Response("Not Found", { status: 404, headers: { "X-Request-Id": requestId } });
   },
 };

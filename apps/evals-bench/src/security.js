@@ -17,7 +17,7 @@ function escapeRegex(s) {
 export function corsHeadersFor(request, env) {
   const base = {
     "access-control-allow-methods": "GET, POST, OPTIONS",
-    "access-control-allow-headers": "content-type, authorization",
+    "access-control-allow-headers": "content-type, authorization, x-request-id",
     vary: "Origin",
   };
   const origin = request?.headers?.get("origin");
@@ -32,6 +32,16 @@ export function corsHeadersFor(request, env) {
     base["access-control-allow-origin"] = origin;
   }
   return base;
+}
+
+export function getRequestId(request) {
+  const raw =
+    request?.headers?.get("x-request-id") ||
+    request?.headers?.get("request-id") ||
+    request?.headers?.get("x-correlation-id") ||
+    "";
+  const cleaned = raw.replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80);
+  return cleaned || crypto.randomUUID();
 }
 
 export function json(data, status = 200, corsHeaders = {}, extraHeaders = {}) {

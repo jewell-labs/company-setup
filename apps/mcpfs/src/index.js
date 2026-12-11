@@ -19,6 +19,7 @@ import { handleMcpPost } from "./mcp.js";
 import {
   handleOAuthAuthorize,
   handleOAuthMetadata,
+  handleOAuthProtectedResourceMetadata,
   handleOAuthRevoke,
   handleOAuthToken,
   resolveAuthenticatedOperatorEmail,
@@ -251,6 +252,14 @@ export default {
         });
       }
 
+      if (
+        request.method === "GET" &&
+        (url.pathname === "/.well-known/oauth-protected-resource" ||
+          url.pathname === "/.well-known/oauth-protected-resource/mcp")
+      ) {
+        return handleOAuthProtectedResourceMetadata(request, requestId);
+      }
+
       if (request.method === "GET" && url.pathname === "/.well-known/oauth-authorization-server") {
         return handleOAuthMetadata(request, requestId);
       }
@@ -264,7 +273,11 @@ export default {
         const principal = await authenticateRequest(request, env, stub);
         if (!principal.ok) {
           logJson("warn", requestId, service, "Unauthenticated request rejected", { path: url.pathname, statusCode: principal.status });
-          return jsonResponse(requestId, { error: principal.error }, principal.status);
+          const extraHeaders =
+            url.pathname === "/mcp" && principal.status === 401
+              ? { "WWW-Authenticate": `Bearer resource_metadata="${url.origin}/.well-known/oauth-protected-resource"` }
+              : {};
+          return jsonResponse(requestId, { error: principal.error }, principal.status, extraHeaders);
         }
         return await handleApiRequest(request, env, stub, principal, url, requestId, service, t0);
       }
