@@ -444,6 +444,32 @@ async function cmdSyncApp(flags) {
       }
     }
     emitEvent("step", { step: "artifacts_written", appOutDir });
+
+    if (flags.commit || flags.push) {
+      const addRes = Bun.spawnSync(["git", "-C", artDir, "add", `apps/${staged.app}`], { stdout: "pipe", stderr: "pipe" });
+      if (addRes.exitCode !== 0) {
+        throw new Error(`git add failed in artifacts repo: ${new TextDecoder().decode(addRes.stderr).trim()}`);
+      }
+      const diffRes = Bun.spawnSync(["git", "-C", artDir, "diff", "--cached", "--quiet"], { stdout: "pipe", stderr: "pipe" });
+      if (diffRes.exitCode !== 0) {
+        const msg = `chore(mcpfs): sync ${staged.app} (${staged.tools.length} tools)`;
+        const cRes = Bun.spawnSync(["git", "-C", artDir, "commit", "-m", msg], { stdout: "pipe", stderr: "pipe" });
+        if (cRes.exitCode !== 0) {
+          throw new Error(`git commit failed in artifacts repo: ${new TextDecoder().decode(cRes.stderr).trim()}`);
+        }
+        emitEvent("step", { step: "artifacts_committed", app: staged.app });
+      }
+      if (flags.push) {
+        const pRes = Bun.spawnSync(
+          ["git", "-C", artDir, "push", "--atomic", "--force-with-lease", "--force-if-includes"],
+          { stdout: "pipe", stderr: "pipe" }
+        );
+        if (pRes.exitCode !== 0) {
+          throw new Error(`git push failed in artifacts repo: ${new TextDecoder().decode(pRes.stderr).trim()}`);
+        }
+        emitEvent("step", { step: "artifacts_pushed", app: staged.app });
+      }
+    }
   }
 
   if (flags["dry-run"]) {

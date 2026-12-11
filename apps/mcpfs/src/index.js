@@ -14,6 +14,7 @@
  *   - Static Assets SPA fallback
  */
 
+import { loadSnapshotFromBinding, reconcileArtifactsCatalog } from "./artifacts.js";
 import { executeBundledTool, executeCodeMode } from "./codemode.js";
 import {
   handleOAuthAuthorize,
@@ -515,6 +516,51 @@ export default {
           return jsonResponse(requestId, await stub.listApps());
         }
 
+        const delAppMatch = url.pathname.match(/^\/api\/apps\/([a-z0-9][a-z0-9-]{0,47})$/);
+        if (delAppMatch && request.method === "DELETE") {
+          const res = await stub.deleteApp(delAppMatch[1]);
+          logJson("info", requestId, service, "Deleted child app from catalog", { app: delAppMatch[1] });
+          return jsonResponse(requestId, res, res.ok ? 200 : 400);
+        }
+
+        if (url.pathname === "/api/tools" && request.method === "GET") {
+          return jsonResponse(
+            requestId,
+            await stub.searchTools({
+              query: url.searchParams.get("q") || "",
+              app: url.searchParams.get("app") || "",
+              limit: Number(url.searchParams.get("limit")) || 100,
+            })
+          );
+        }
+
+        if (url.pathname === "/api/artifacts/sync" && request.method === "POST") {
+          let raw;
+          try { raw = await readBoundedBodyText(request, 1024 * 1024); } catch (e) {
+            return jsonResponse(requestId, { error: "Payload too large" }, e?.status || 413);
+          }
+          let body;
+          try { body = JSON.parse(raw); } catch { return jsonResponse(requestId, { error: "Invalid JSON" }, 400); }
+          const snapshot =
+            body?.snapshot && typeof body.snapshot === "object"
+              ? body.snapshot
+              : await loadSnapshotFromBinding(env.ARTIFACTS, body?.repo || "mcpfs-catalog", body?.ref || "main");
+          if (!snapshot) {
+            return jsonResponse(requestId, { error: "No catalog snapshot provided and ARTIFACTS binding unavailable" }, 400);
+          }
+          const res = await reconcileArtifactsCatalog({
+            stub,
+            snapshot,
+            pruneMissing: Boolean(body?.prune_missing),
+          });
+          logJson("info", requestId, service, "Reconciled Artifacts catalog", {
+            syncedCount: res.synced.length,
+            deletedCount: res.deleted.length,
+            errorCount: res.errors.length,
+          });
+          return jsonResponse(requestId, res, res.ok ? 200 : 400);
+        }
+
         if (url.pathname === "/api/stats" && request.method === "GET") {
           const windowHours = Number(url.searchParams.get("window_hours")) || 24;
           return jsonResponse(requestId, await stub.getStats({ windowHours }));
@@ -577,10 +623,29 @@ export default {
           ref: ev.payload?.ref || "",
           after: ev.payload?.after || "",
         });
-        // If payload carries a pre-parsed app sync envelope (or write-through message), apply directly;
-        // full Git tree projection from env.ARTIFACTS hooks in during Phase 4.
+        // 1. Direct structured write-through envelope
         if (ev.app && Array.isArray(ev.tools)) {
           await stub.syncApp({ app: ev.app, manifest: ev.manifest || {}, tools: ev.tools });
+        } else {
+          // 2. Native cf.artifacts.repo.pushed event -> load full snapshot from ARTIFACTS binding (or inline payload.snapshot)
+          const repoName = ev.payload?.repo || "mcpfs-catalog";
+          const ref = ev.payload?.after || ev.payload?.ref || "main";
+          const snapshot =
+            ev.payload?.snapshot && typeof ev.payload.snapshot === "object"
+              ? ev.payload.snapshot
+              : await loadSnapshotFromBinding(env.ARTIFACTS, repoName, ref);
+          if (snapshot) {
+            const res = await reconcileArtifactsCatalog({
+              stub,
+              snapshot,
+              pruneMissing: Boolean(ev.payload?.prune_missing ?? true),
+            });
+            logJson("info", requestId, service, "Artifacts queue projection applied", {
+              syncedCount: res.synced.length,
+              deletedCount: res.deleted.length,
+              errorCount: res.errors.length,
+            });
+          }
         }
         msg.ack();
       } catch (err) {

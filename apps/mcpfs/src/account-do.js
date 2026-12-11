@@ -510,6 +510,25 @@ export class McpfsAccount extends DurableObject {
     return { ok: true, app: cleanApp, tool_count: staged.length, catalog_version: catalogVersion };
   }
 
+  deleteApp(app) {
+    const cleanApp = String(app || "").trim().toLowerCase();
+    if (!APP_SLUG_RE.test(cleanApp)) {
+      return { ok: false, error: `Invalid app slug: '${cleanApp}'` };
+    }
+    const now = Date.now();
+    const sql = this.ctx.storage.sql;
+    this.ctx.storage.transactionSync(() => {
+      sql.exec("DELETE FROM tool_catalog WHERE app = ?", cleanApp);
+      sql.exec("DELETE FROM app_registry WHERE app = ?", cleanApp);
+    });
+    const catalogVersion = this.#bumpCatalogVersion();
+    this.#broadcastEvent(
+      { type: "catalog.changed", app: cleanApp, deleted: true, tool_count: 0, catalog_version: catalogVersion, ts: now },
+      ["all", `app:${cleanApp}`]
+    );
+    return { ok: true, app: cleanApp, deleted: true, catalog_version: catalogVersion };
+  }
+
   listApps() {
     const apps = this.ctx.storage.sql
       .exec(
@@ -777,6 +796,13 @@ export class McpfsAccount extends DurableObject {
       avg_duration_ms: totalCalls > 0 ? Math.round((Number(totals.duration_sum) || 0) / totalCalls) : 0,
       p50_bucket_ms: estimatePercentile(0.5),
       p95_bucket_ms: estimatePercentile(0.95),
+      buckets: {
+        le10: Number(totals.b_le10) || 0,
+        le50: Number(totals.b_le50) || 0,
+        le200: Number(totals.b_le200) || 0,
+        le1000: Number(totals.b_le1000) || 0,
+        gt1000: Number(totals.b_gt1000) || 0,
+      },
       by_app: byApp,
       by_machine: byMachine,
       top_tools: topTools,

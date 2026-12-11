@@ -128,6 +128,8 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
         "dev",
         "--port",
         String(TEST_PORT),
+        "--inspector-port",
+        "0",
         "--ip",
         "127.0.0.1",
         "--persist-to",
