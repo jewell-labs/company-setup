@@ -54,6 +54,16 @@
       "update_cmd": "brew upgrade --yes cloudflared",
       "upgrade_hint": "brew upgrade cloudflared"
     },
+    "tmux": {
+      "pinned": "3.8",
+      "command": ["tmux", "-V"],
+      "regex": "tmux\\s+((?:next-)?[0-9]+\\.[0-9]+(?:\\.[0-9]+)?[a-z0-9._-]*)(?:\\s|$)",
+      "required_on": ["host"],
+      "optional_on_client": true,
+      "upstream": { "type": "github_release", "repo": "tmux/tmux", "strip_prefix": "" },
+      "update_cmd": "brew list tmux >/dev/null 2>&1 && brew upgrade --yes tmux || brew install --yes tmux",
+      "upgrade_hint": "brew upgrade --yes tmux || brew install --yes tmux"
+    },
     "portless": {
       "pinned": "0.18.1",
       "command": ["portless", "--version"],

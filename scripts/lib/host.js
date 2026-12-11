@@ -57,7 +57,7 @@ import {
 } from "./cloudflare-access.js";
 import { installGrokConfig, verifyGrokConfig } from "./grok.js";
 import { updateAllPinnedPackages } from "./versions.js";
-import { configureSshClientPeer } from "./client.js";
+import { configureSshClientPeer, installTmuxConfig } from "./client.js";
 
 export async function verifyHost(cfg) {
   if (process.platform !== "darwin") die("host verification requires macOS.");
@@ -179,6 +179,14 @@ export async function verifyHost(cfg) {
     checkSkip("Live 'sudo sshd -T' check (pass --with-sudo or run with active sudo session to include)");
   }
 
+  const tmuxConf = join(home, ".tmux.conf");
+  const tmuxText = existsSync(tmuxConf) ? readFileSync(tmuxConf, "utf8") : "";
+  if (tmuxText.includes("# >>> company-setup:tmux >>>") && tmuxText.includes("# <<< company-setup:tmux <<<")) {
+    checkPass(`${tmuxConf} configured for persistent tmux SSH sessions`);
+  } else {
+    checkFail(`${tmuxConf} missing managed company-setup:tmux block (re-run host setup)`);
+  }
+
   section("4. portless & oMLX Local Health");
   const doc = sh(["portless", "doctor"]);
   if (doc.ok && /0 failure/.test(doc.stdout + doc.stderr)) checkPass("portless doctor: 0 failures");
@@ -264,9 +272,11 @@ export async function runHostSetup(cfg) {
 
   const home = userHomeDir(sshUser);
 
-  section("Checking prerequisites (Homebrew, cloudflared, portless)");
+  section("Checking prerequisites (Homebrew, cloudflared, portless, tmux)");
   ensureBrewPkg("cloudflared", "cloudflared");
   ensureBrewPkg("portless", "portless");
+  ensureBrewPkg("tmux", "tmux");
+  installTmuxConfig(home);
 
   section(`Checking Cloudflare API token in Keychain ('${company}-cf-admin')`);
   const token = resolveCfToken(company, cfg.nonInteractive);
@@ -519,8 +529,12 @@ export async function runHostSetup(cfg) {
     validateSlug("peer host", pHost);
     validateSlug("peer user", pUser);
     configureSshClientPeer(pHost, apex, pUser, team, false, cfg.omlxPort, cfg.controlPersist, {
+      home,
       serverAliveInterval: cfg.serverAliveInterval,
       serverAliveCountMax: cfg.serverAliveCountMax,
+      lanFallback: cfg.lanFallback,
+      shellAlias: cfg.shellAlias,
+      tmuxSession: cfg.tmuxSession,
     });
   }
 

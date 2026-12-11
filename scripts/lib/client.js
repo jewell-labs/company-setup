@@ -3,7 +3,7 @@
  * and multi-company `access` mode.
  */
 
-import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
@@ -43,6 +43,147 @@ import {
 } from "./cloudflare-access.js";
 import { verifyGrokConfig } from "./grok.js";
 
+const ZSH_RESERVED_WORDS = new Set([
+  "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
+  "case", "esac", "in", "select", "function", "time", "coproc", "repeat",
+  "foreach", "end", "nocorrect", "declare", "typeset", "local", "export",
+  "readonly", "unset", "alias", "unalias", "return", "exit", "cd", "echo",
+  "test", "eval", "exec", "source", "ssh", "tmux",
+]);
+
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+function assertNoSymlinkPath(dirPath, filePath) {
+  const dirSt = lstatOrNull(dirPath);
+  if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+    die(`Refusing to write inside symlinked/non-directory path: ${dirPath}`);
+  }
+  const fileSt = lstatOrNull(filePath);
+  if (fileSt && (fileSt.isSymbolicLink() || !fileSt.isFile())) {
+    die(`Refusing to overwrite non-regular/symlinked file: ${filePath}`);
+  }
+}
+
+function writeRegularFileNoFollow(filePath, content, mode = 0o644) {
+  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0);
+  const fd = openSync(filePath, flags, mode);
+  try {
+    writeFileSync(fd, content, "utf8");
+    fchmodSync(fd, mode);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function validateShellAliasName(targetHost) {
+  if (!/^[A-Za-z_][A-Za-z0-9_-]*$/.test(String(targetHost || "")) || ZSH_RESERVED_WORDS.has(targetHost)) {
+    die(`Invalid shell alias host name '${targetHost}' (must start with a letter/underscore and not be a shell reserved word).`);
+  }
+}
+
+function validateTmuxSession(tmuxSession) {
+  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(String(tmuxSession || ""))) {
+    die(`Invalid tmux session name '${tmuxSession}' (must start with alphanumeric/underscore and contain only alphanumeric, dot, underscore, or hyphen).`);
+  }
+}
+
+export function installTmuxConfig(home) {
+  const tmuxConf = join(home, ".tmux.conf");
+  assertNoSymlinkPath(home, tmuxConf);
+  const startMarker = "# >>> company-setup:tmux >>>";
+  const endMarker = "# <<< company-setup:tmux <<<";
+  const block = `${startMarker}
+set -g mouse on
+set -g history-limit 50000
+set -g default-terminal "tmux-256color"
+set -as terminal-overrides ",xterm-256color:Tc"
+set -g escape-time 10
+set -g focus-events on
+set -g set-clipboard external
+${endMarker}`;
+
+  const orig = existsSync(tmuxConf) ? readFileSync(tmuxConf, "utf8") : "";
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = orig.replace(new RegExp(`\\n?${esc(startMarker)}[\\s\\S]*?${esc(endMarker)}\\n?`, "g"), "\n").trim();
+  const next = (stripped ? `${stripped}\n\n${block}` : block) + "\n";
+  if (next === orig) {
+    say(`${tmuxConf} already up to date (no changes).`);
+  } else {
+    writeRegularFileNoFollow(tmuxConf, next, 0o644);
+    say(`Updated ${tmuxConf}`);
+  }
+}
+
+export function installHostShellAlias(targetHost, tmuxSession = "main", targetHome = homedir()) {
+  validateShellAliasName(targetHost);
+  validateTmuxSession(tmuxSession);
+  const zshrcPath = join(targetHome, ".zshrc");
+  assertNoSymlinkPath(targetHome, zshrcPath);
+  const startMarker = `# >>> company-setup:shell-alias:${targetHost} >>>`;
+  const endMarker = `# <<< company-setup:shell-alias:${targetHost} <<<`;
+  const remoteTmuxCmd = [
+    `command ssh -t -- ${targetHost}`,
+    `'sh -c '\\''PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s "$1"; else exec "\${SHELL:-/bin/sh}" -l; fi'\\'' _ '"'$session'"`,
+  ].join(" ");
+  const block = `${startMarker}
+unalias -- ${targetHost} 2>/dev/null || true
+${targetHost}() {
+  if [ "$#" -gt 0 ] && [ "\${1#-}" != "$1" ]; then
+    command ssh -- ${targetHost} "$@"
+  elif [ "$#" -gt 1 ]; then
+    command ssh -- ${targetHost} "$@"
+  else
+    local session="\${1:-${tmuxSession}}"
+    case "$session" in
+      ""|-*|*[!A-Za-z0-9._-]*)
+        echo "Invalid tmux session name: $session" >&2
+        return 1
+        ;;
+    esac
+    ${remoteTmuxCmd}
+  fi
+}
+${endMarker}`;
+
+  const orig = existsSync(zshrcPath) ? readFileSync(zshrcPath, "utf8") : "";
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = orig.replace(new RegExp(`\\n?${esc(startMarker)}[\\s\\S]*?${esc(endMarker)}\\n?`, "g"), "\n").trim();
+  const next = (stripped ? `${stripped}\n\n${block}` : block) + "\n";
+  if (next === orig) {
+    say(`~/.zshrc shell alias for ${targetHost} already up to date (no changes).`);
+  } else {
+    if (existsSync(zshrcPath)) {
+      const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+      writeRegularFileNoFollow(`${zshrcPath}.bak-${ts}`, orig, 0o600);
+    }
+    writeRegularFileNoFollow(zshrcPath, next, 0o644);
+    say(`Updated ${zshrcPath} with '${targetHost}' tmux SSH function (default session: ${tmuxSession})`);
+  }
+}
+
+export function removeHostShellAlias(targetHost, targetHome = homedir()) {
+  const zshrcPath = join(targetHome, ".zshrc");
+  if (!existsSync(zshrcPath)) return;
+  assertNoSymlinkPath(targetHome, zshrcPath);
+  const startMarker = `# >>> company-setup:shell-alias:${targetHost} >>>`;
+  const endMarker = `# <<< company-setup:shell-alias:${targetHost} <<<`;
+  const orig = readFileSync(zshrcPath, "utf8");
+  const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const stripped = orig.replace(new RegExp(`\\n?${esc(startMarker)}[\\s\\S]*?${esc(endMarker)}\\n?`, "g"), "\n").trim();
+  const next = stripped ? `${stripped}\n` : "";
+  if (next !== orig) {
+    writeRegularFileNoFollow(zshrcPath, next, 0o644);
+    say(`Removed '${targetHost}' tmux SSH function from ${zshrcPath}`);
+  }
+}
+
 export function configureSshClientPeer(
   targetHost,
   apex,
@@ -51,7 +192,7 @@ export function configureSshClientPeer(
   forwardOmlx,
   omlxPort,
   controlPersist,
-  keepalive = {}
+  opts = {}
 ) {
   ensureBrewPkg("cloudflared", "cloudflared");
   const cfd = findCloudflared();
@@ -59,22 +200,39 @@ export function configureSshClientPeer(
 
   const serverAliveInterval = normalizeKeepaliveInt(
     "ServerAliveInterval",
-    keepalive.serverAliveInterval,
+    opts.serverAliveInterval,
     DEFAULT_SERVER_ALIVE_INTERVAL
   );
   const serverAliveCountMax = normalizeKeepaliveInt(
     "ServerAliveCountMax",
-    keepalive.serverAliveCountMax,
+    opts.serverAliveCountMax,
     DEFAULT_SERVER_ALIVE_COUNT_MAX
   );
+  const lanFallback = opts.lanFallback !== false;
+  const lanHost = String(opts.lanHost || "").trim() || `${targetHost}.local`;
+  if (lanFallback && (!/^[A-Za-z0-9:][A-Za-z0-9._:-]*$/.test(lanHost) || lanHost.includes(".."))) {
+    die(`Invalid LAN host '${lanHost}'`);
+  }
+  const shellAlias = opts.shellAlias !== false;
+  const tmuxSession = String(opts.tmuxSession || "main").trim() || "main";
+  if (shellAlias) {
+    validateShellAliasName(targetHost);
+    validateTmuxSession(tmuxSession);
+  }
 
+  const targetHome = opts.home || homedir();
   const fqdn = `${targetHost}.${apex}`;
-  const sshDir = join(homedir(), ".ssh");
+  const sshDir = join(targetHome, ".ssh");
   const cfgPath = join(sshDir, "config");
+  const homeSt = lstatOrNull(targetHome);
+  if (homeSt && (homeSt.isSymbolicLink() || !homeSt.isDirectory())) {
+    die(`Refusing to write inside symlinked/non-directory home: ${targetHome}`);
+  }
+  assertNoSymlinkPath(sshDir, cfgPath);
   mkdirSync(sshDir, { recursive: true });
   chmodSync(sshDir, 0o700);
 
-  section(`Updating ~/.ssh/config for ${targetHost} (${fqdn})${forwardOmlx ? ` + oMLX LocalForward (${omlxPort})` : ""}`);
+  section(`Updating ~/.ssh/config for ${targetHost} (${fqdn}${lanFallback ? ` + LAN ${lanHost}` : ""})${forwardOmlx ? ` + oMLX LocalForward (${omlxPort})` : ""}`);
 
   const startMarker = `# >>> company-setup:${targetHost} >>>`;
   const endMarker = `# <<< company-setup:${targetHost} <<<`;
@@ -84,22 +242,35 @@ export function configureSshClientPeer(
   const pqAlgs = ["mlkem768x25519-sha256", "sntrup761x25519-sha512"].filter((a) => kexSet.has(a));
   const kexLine = pqAlgs.length ? `KexAlgorithms ^${pqAlgs.join(",")}` : "";
 
+  // Key ControlPath on %n (alias) so LAN <-> Tunnel transitions share one ControlMaster slot without LocalForward port collisions.
   const fwdLines = forwardOmlx
-    ? `\n  LocalForward 127.0.0.1:${omlxPort} 127.0.0.1:${omlxPort}\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%r@%h:%p\n  ControlPersist ${controlPersist}`
+    ? `\n  LocalForward 127.0.0.1:${omlxPort} 127.0.0.1:${omlxPort}\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%r@%n:%p\n  ControlPersist ${controlPersist}`
     : "";
 
-  // Keepalives live in the alias-level Host block: Match ... exec only applies when cloudflared ssh-gen
-  // succeeds, so keeping them there left `ssh -G <alias>` on OpenSSH defaults (ServerAliveInterval 0).
-  // OpenSSH uses the first value obtained, and this block precedes the Match block.
+  // Require ${fqdn} to already be pinned in ~/.ssh/known_hosts before allowing direct LAN so first-use TOFU always bootstraps over Cloudflare Tunnel.
+  const lanBlock = lanFallback
+    ? `Match originalhost ${targetHost} exec "/usr/bin/ssh-keygen -F ${fqdn} >/dev/null 2>&1 && /usr/bin/nc -z -G 1 -- ${lanHost} 22 >/dev/null 2>&1"
+  HostName ${lanHost}
+  ProxyCommand none
+
+`
+    : "";
+  const cfdQuoted = cfd.includes(" ") ? `'${cfd.replace(/'/g, "'\\''")}'` : cfd;
+
+  // Keepalives and User live in the alias-level Host block so transient ssh-gen failures never drop them.
+  // Match originalhost ensures direct `ssh ${lanHost}` is never hijacked into Cloudflare Tunnel.
+  // HostKeyAlias pins both LAN and Tunnel paths to the same known_hosts key for ${fqdn}.
   const block = `${startMarker}
-Host ${targetHost}
-  HostName ${fqdn}${fwdLines}
+${lanBlock}Host ${targetHost}
+  HostName ${fqdn}
+  HostKeyAlias ${fqdn}
+  User ${targetUser}${fwdLines}
   ServerAliveInterval ${serverAliveInterval}
   ServerAliveCountMax ${serverAliveCountMax}
 
-Match host ${fqdn} exec "${cfd} access ssh-gen --hostname %h"
+Match originalhost ${targetHost},${fqdn} exec "${cfdQuoted} access ssh-gen --hostname ${fqdn}"
   User ${targetUser}
-  ProxyCommand ${cfd} --edge-ip-version 4 access ssh --hostname %h
+  ProxyCommand ${cfdQuoted} --edge-ip-version 4 access ssh --hostname ${fqdn}
   IdentityFile ~/.cloudflared/${fqdn}-cf_key
   CertificateFile ~/.cloudflared/${fqdn}-cf_key-cert.pub
   IdentitiesOnly yes
@@ -118,7 +289,7 @@ ${endMarker}`;
     if (/^(Host|Match)\s+/i.test(stripped)) {
       inConflict = false;
       const mHost = stripped.match(/^Host\s+(.+)$/i);
-      const mMatch = stripped.match(/^Match\s+.*\bhost\s+([^\s]+)/i);
+      const mMatch = stripped.match(/^Match\s+.*\b(?:original)?host\s+([^\s]+)/i);
       if (mHost && mHost[1].split(/\s+/).some((p) => p === targetHost || p === fqdn)) inConflict = true;
       else if (mMatch && mMatch[1].split(",").some((p) => p === targetHost || p === fqdn)) inConflict = true;
       if (inConflict) {
@@ -162,25 +333,30 @@ ${endMarker}`;
     if (existsSync(cfgPath)) {
       const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
       const bak = join(sshDir, `config.bak-${ts}`);
-      writeFileSync(bak, orig, "utf8");
-      chmodSync(bak, 0o600);
+      assertNoSymlinkPath(sshDir, bak);
+      writeRegularFileNoFollow(bak, orig, 0o600);
       say(`Backed up existing ~/.ssh/config to ${bak}`);
     }
     if (commentedAny) say(`Commented out conflicting unmanaged Host/Match stanza for ${targetHost}/${fqdn}`);
-    writeFileSync(cfgPath, newText, "utf8");
-    chmodSync(cfgPath, 0o600);
+    writeRegularFileNoFollow(cfgPath, newText, 0o600);
     say(`Updated ${cfgPath}`);
   }
 
-  const binDir = join(homedir(), ".local", "bin");
-  mkdirSync(binDir, { recursive: true });
+  const binDir = join(targetHome, ".local", "bin");
   const logoutScript = join(binDir, `${targetHost}-ssh-logout`);
-  writeFileSync(
+  assertNoSymlinkPath(binDir, logoutScript);
+  mkdirSync(binDir, { recursive: true });
+  writeRegularFileNoFollow(
     logoutScript,
     `#!/bin/sh\nset -e\nrm -f "$HOME/.cloudflared/${fqdn}"* "$HOME/.cloudflared/${team}.cloudflareaccess.com"*\necho "Logged out of Access for ${fqdn}. Next ssh ${targetHost} will open a browser."\n`,
-    "utf8"
+    0o755
   );
-  chmodSync(logoutScript, 0o755);
+
+  if (shellAlias) {
+    installHostShellAlias(targetHost, tmuxSession, targetHome);
+  } else {
+    removeHostShellAlias(targetHost, targetHome);
+  }
 }
 
 export async function setupInboundSshPeer(cfg) {
@@ -300,6 +476,8 @@ export async function setupInboundSshPeer(cfg) {
   cfg.company = company;
   cfg.localHost = localHost;
   cfg.localUser = localUser;
+  ensureBrewPkg("tmux", "tmux");
+  installTmuxConfig(localHome);
 }
 
 export async function verifyClient(cfg) {
@@ -322,7 +500,7 @@ export async function verifyClient(cfg) {
       new RegExp(`^\\s*Host\\s+.*\\b${esc(hostName)}\\b`, "im").test(t) &&
       new RegExp(`^\\s*HostName\\s+${esc(fqdn)}\\s*$`, "im").test(t) &&
       (!cfg.forwardOmlx || new RegExp(`^\\s*LocalForward\\s+127\\.0\\.0\\.1:${cfg.omlxPort}\\s+127\\.0\\.0\\.1:${cfg.omlxPort}\\s*$`, "im").test(t)) &&
-      new RegExp(`^\\s*Match\\s+host\\s+[^\\n]*\\b${esc(fqdn)}\\b[^\\n]*exec\\s+.*access\\s+ssh-gen`, "im").test(t) &&
+      new RegExp(`^\\s*Match\\s+(?:originalhost|host)\\s+[^\\n]*\\b${esc(fqdn)}\\b[^\\n]*exec\\s+.*access\\s+ssh-gen`, "im").test(t) &&
       new RegExp(`^\\s*User\\s+${esc(sshUser)}\\s*$`, "im").test(t) &&
       /^\s*ProxyCommand\s+.*cloudflared.*access\s+ssh/im.test(t) &&
       /^\s*IdentitiesOnly\s+yes\s*$/im.test(t);
@@ -344,11 +522,35 @@ export async function verifyClient(cfg) {
     const effOk =
       eff.ok &&
       new RegExp(`^serveralivecountmax\\s+${wantAliveMax}\\s*$`, "im").test(eff.stdout) &&
-      new RegExp(`^serveraliveinterval\\s+${wantAliveInt}\\s*$`, "im").test(eff.stdout);
-    if (effOk) checkPass(`ssh -G ${hostName} resolves ServerAliveInterval ${wantAliveInt} + ServerAliveCountMax ${wantAliveMax}`);
-    else checkFail(`ssh -G ${hostName} does not resolve expected keepalives (ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
+      new RegExp(`^serveraliveinterval\\s+${wantAliveInt}\\s*$`, "im").test(eff.stdout) &&
+      new RegExp(`^hostkeyalias\\s+${esc(fqdn)}\\s*$`, "im").test(eff.stdout);
+    if (effOk) checkPass(`ssh -G ${hostName} resolves ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax}, HostKeyAlias ${fqdn}`);
+    else checkFail(`ssh -G ${hostName} does not resolve expected keepalives/HostKeyAlias (ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax}, HostKeyAlias ${fqdn})`);
+
+    if (cfg.lanFallback !== false) {
+      const wantLanHost = String(cfg.lanHost || "").trim() || `${hostName}.local`;
+      const hasLan =
+        new RegExp(`^\\s*Match\\s+originalhost\\s+${esc(hostName)}\\s+exec\\s+.*--\\s+${esc(wantLanHost)}\\s+22\\b`, "im").test(keepaliveScope) &&
+        new RegExp(`^\\s*HostName\\s+${esc(wantLanHost)}\\s*$`, "im").test(keepaliveScope) &&
+        /^\s*ProxyCommand\s+none\s*$/im.test(keepaliveScope) &&
+        new RegExp(`^\\s*HostKeyAlias\\s+${esc(fqdn)}\\s*$`, "im").test(keepaliveScope);
+      if (hasLan) checkPass(`~/.ssh/config enables LAN-first (${wantLanHost}) + HostKeyAlias (${fqdn}) with Tunnel fallback`);
+      else checkFail(`~/.ssh/config missing LAN-first probe (${wantLanHost}) or HostKeyAlias (${fqdn})`);
+    }
   } else {
     checkFail("~/.ssh/config missing");
+  }
+
+  if (cfg.shellAlias !== false) {
+    const zshrcPath = join(homedir(), ".zshrc");
+    const zshrc = existsSync(zshrcPath) ? readFileSync(zshrcPath, "utf8") : "";
+    const escZ = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const aliasBlock = zshrc.match(new RegExp(`# >>> company-setup:shell-alias:${escZ(hostName)} >>>[\\s\\S]*?# <<< company-setup:shell-alias:${escZ(hostName)} <<<`));
+    if (aliasBlock && aliasBlock[0].includes("tmux new-session -A -s")) {
+      checkPass(`~/.zshrc defines '${hostName}' tmux SSH shell function`);
+    } else {
+      checkFail(`~/.zshrc missing '${hostName}' tmux SSH shell function (re-run client setup)`);
+    }
   }
 
   section("2. DNS & Live Short-Lived Cert Login");
@@ -401,6 +603,12 @@ export async function verifyClient(cfg) {
     if (existsSync("/etc/ssh/cloudflare-access-ca.pub") && existsSync(`/etc/ssh/auth_principals/${lUser}`) && existsSync("/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf")) {
       checkPass(`Certs-only Cloudflare Access SSH CA installed for ${lUser}`);
     } else checkFail(`Cloudflare Access SSH CA missing for ${lUser}`);
+
+    const lTmuxConf = join(userHomeDir(lUser), ".tmux.conf");
+    const lTmuxText = existsSync(lTmuxConf) ? readFileSync(lTmuxConf, "utf8") : "";
+    if (lTmuxText.includes("# >>> company-setup:tmux >>>") && lTmuxText.includes("# <<< company-setup:tmux <<<")) {
+      checkPass(`${lTmuxConf} configured for persistent tmux SSH sessions`);
+    } else checkFail(`${lTmuxConf} missing managed company-setup:tmux block`);
 
     await checkEdgeAccess(lFqdn, "Inbound");
   }
