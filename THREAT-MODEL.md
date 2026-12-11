@@ -94,7 +94,17 @@
   - I17 File enumeration uses NUL-delimited `-z` Git output (preventing C-quoting bypasses), `--staged` reads Git index blobs via `git show :<file>` (preventing TOCTOU), and enumeration or read failures fail closed with non-zero exit. Enforced: `scripts/pre-commit-check.js` `getFiles`, `main`; `scripts/scan-rules.js` `listScanFiles`, `main`.
 - sinks: Pre-commit / CI pass-fail exit codes.
 
+### S6 Central `mcpfs` Gateway
+- paths: `apps/mcpfs/**`
+- reached by: P1, P3, P4
+- input: OAuth 2.1 browser/token flows, Streamable HTTP `POST /mcp` JSON-RPC 2.0 (`search_tools`, `describe_tool`, `call_tool`, `run_code`), `/api/telemetry/batch`, `/api/apps/sync`, `/api/events` WebSockets, and `cf.artifacts.repo.pushed` Queue messages.
+- invariants:
+  - I18 OAuth 2.1 `/oauth/authorize` enforces explicit `ALLOWED_EMAILS` (fail-closed when empty), CSRF-bound consent, loopback-only `http://127.0.0.1:<port>/callback` redirects, PKCE S256, and strict refresh-token rotation that revokes the entire machine family and closes machine WebSockets (`4401`) on reuse. Enforced: `apps/mcpfs/src/oauth.js`, `apps/mcpfs/src/account-do.js`.
+  - I19 `run_code` and child-app `bundled-ts` tools execute exclusively inside ephemeral Dynamic Workers (`env.LOADER.load()` from stateless `fetch()`, `globalOutbound: null`, `McpfsToolBridge` call/concurrency/depth/timeout/output budgets); all responses and errors pass through Varlock + structural secret redaction, and `call_log` stores strictly metadata + allowlisted `error_class` enum only. Enforced: `apps/mcpfs/src/codemode.js`, `apps/mcpfs/src/security.js`, `apps/mcpfs/src/account-do.js`.
+  - I20 Inherits `I1`–`I5` (`timingSafeEqualStr`, streaming `readBoundedBodyText`, public HTTPS + `redirect: "manual"` upstream calls, linear-time `scoreLinearQuery` with zero user `RegExp`, `workers_dev: false`, `preview_urls: false`, `global_fetch_strictly_public`) and `I12` (`sanitizeUntrustedText`). Enforced: `apps/mcpfs/src/security.js`, `apps/mcpfs/src/index.js`, `apps/mcpfs/wrangler.jsonc`.
+- sinks: SQLite Durable Object queries, Cloudflare Dynamic Workers (`env.LOADER`), outbound upstream `fetch()`, Hibernatable WebSockets, Cloudflare Artifacts.
+
 ## Global invariants
 - G1 No tracked file contains real secrets, private keys, PII, hardcoded `/Users/<name>` paths, or company-specific identifiers from `*.local.*`. Enforced: `scripts/pre-commit-check.js` `main`, `.githooks/pre-commit`.
 - G2 Subprocess invocations use argument arrays (`Bun.spawnSync([...])`) rather than interpolated shell strings whenever any variable crosses a boundary. Enforced: `scripts/lib/common.js` `sh`, `.grok/hooks/repo-context.js` `run`.
-- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/index.js` `timingSafeEqualStr`, `.grok/mcp/omlx-local-mcp.js` `timingSafeEqualStr`.
+- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/index.js` `timingSafeEqualStr`, `apps/mcpfs/src/security.js` `timingSafeEqualStr`, `.grok/mcp/omlx-local-mcp.js` `timingSafeEqualStr`.

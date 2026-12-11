@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>mcpfs — Central MCP Gateway</title>
+  <style>
+    :root { color-scheme: dark; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+    body { margin: 0; padding: 2rem; background: #0b0d10; color: #e6edf3; }
+    main { max-width: 780px; margin: 0 auto; }
+    h1 { font-size: 1.25rem; margin: 0 0 0.5rem; }
+    p { color: #8b949e; line-height: 1.5; }
+    pre { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; overflow: auto; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>mcpfs Central Gateway</h1>
+    <p>Strict 4-tool Code Mode, machine OAuth 2.1, and live MCP call observability. Full live dashboard lands in Phase 5.</p>
+    <pre id="status">Loading /health...</pre>
+  </main>
+  <script>
+    fetch("/health").then((r) => r.json()).then((d) => {
+      document.getElementById("status").textContent = JSON.stringify(d, null, 2);
+    }).catch((err) => {
+      document.getElementById("status").textContent = "Health check failed: " + err.message;
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,13 @@
+{
+  "name": "company-mcpfs",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Lean central Cloudflare Workers mcpfs gateway: OAuth 2.1 AS, strict 4-tool Code Mode via Dynamic Workers, single Artifacts catalog sync, and live SQLite DO observability.",
+  "scripts": {
+    "dev": "bunx wrangler dev",
+    "types": "bunx wrangler types",
+    "types:check": "bunx wrangler types --check",
+    "dry-run": "bunx wrangler deploy --dry-run",
+    "test": "bun test tests/"
+  }
+}

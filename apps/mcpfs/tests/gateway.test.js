@@ -1,0 +1,464 @@
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import {
+  buildRedactionPatterns,
+  decryptSecret,
+  encryptSecret,
+  generatePrefixedId,
+  isPrivateOrDisallowedHost,
+  redactText,
+  resolveSafeEndpoint,
+  sanitizeUntrustedText,
+  scoreLinearQuery,
+  sha256Base64Url,
+  timingSafeEqualStr,
+} from "../src/security.js";
+
+const APP_DIR = resolve(import.meta.dir, "..");
+const TEST_PORT = 18842;
+const BASE_URL = `http://127.0.0.1:${TEST_PORT}`;
+
+// ---------------------------------------------------------------------------
+// 1. High-Signal Security & Invariant Tests (THREAT-MODEL.md I1-I4, I12, 05-mcpfs)
+// ---------------------------------------------------------------------------
+
+describe("security primitives & invariants", () => {
+  test("constant-time string comparison", () => {
+    expect(timingSafeEqualStr("secret-abc", "secret-abc")).toBe(true);
+    expect(timingSafeEqualStr("secret-abc", "secret-abd")).toBe(false);
+    expect(timingSafeEqualStr("short", "much-longer-string")).toBe(false);
+  });
+
+  test("SSRF & private host rejection (I3)", () => {
+    const blocked = [
+      "http://example.org/mcp",
+      "https://user:pass@example.com/mcp",
+      "https://localhost/mcp",
+      "https://127.0.0.1/mcp",
+      "https://169.254.169.254/latest/meta-data",
+      "https://10.0.0.5/mcp",
+      "https://172.16.0.1/mcp",
+      "https://192.168.1.1/mcp",
+      "https://100.64.0.1/mcp",
+      "https://[::1]/mcp",
+      "https://foo.internal/mcp",
+    ];
+    for (const u of blocked) {
+      expect(() => resolveSafeEndpoint(u)).toThrow();
+    }
+    expect(isPrivateOrDisallowedHost("2130706433")).toBe(true);
+    expect(resolveSafeEndpoint("https://api.github.com/graphql", ["api.github.com"]).hostname).toBe("api.github.com");
+    expect(() => resolveSafeEndpoint("https://evil.example.org/steal", ["api.github.com"])).toThrow();
+  });
+
+  test("AES-GCM vault encryption roundtrip & tamper rejection", async () => {
+    const masterKey = "test-master-key-at-least-32-chars-long";
+    const env1 = await encryptSecret("top-secret-oauth-token-999", masterKey);
+    const env2 = await encryptSecret("top-secret-oauth-token-999", masterKey);
+    expect(env1).not.toBe(env2); // fresh random IV every time
+    expect(await decryptSecret(env1, masterKey)).toBe("top-secret-oauth-token-999");
+    await expect(decryptSecret(env1, "wrong-master-key-at-least-32-chars")).rejects.toThrow();
+  });
+
+  test("15-case secret redaction (Varlock >=12-char expansion + structural regex)", () => {
+    const registered = ["sup3r-s3cret-val+123/==", "short11chr!"];
+    const pats = buildRedactionPatterns(registered);
+    const b64 = btoa("sup3r-s3cret-val+123/==");
+    const b64NoPad = b64.replace(/=+$/g, "");
+    const b64Url = b64NoPad.replace(/\+/g, "-").replace(/\//g, "_");
+    const urlEnc = encodeURIComponent("sup3r-s3cret-val+123/==");
+
+    const synthGhPat = ["ghp", "1234567890abcdefghij1234567890"].join("_");
+    const synthStripe = ["sk", "live", "abcdefghijklmnop123456"].join("_");
+    const synthAnthropic = ["sk", "ant", "api03", "abcdefghijklmnop123456"].join("-");
+    const synthAws = ["AKIA", "IOSFODNN7EXAMPLE"].join("");
+
+    const cases = [
+      ["raw registered", `leak=${registered[0]}`, registered[0]],
+      ["url-encoded registered", `q=${urlEnc}`, urlEnc],
+      ["base64 registered", `b=${b64}`, b64],
+      ["base64-nopad registered", `b=${b64NoPad}`, b64NoPad],
+      ["base64url registered", `b=${b64Url}`, b64Url],
+      ["Bearer header", "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abcdef1234567890", "abcdef1234567890"],
+      ["Basic header", "Authorization: Basic dXNlcjpwYXNzd29yZDEyMzQ1Njc4OTA=", "dXNlcjpwYXNzd29yZDEyMzQ1Njc4OTA="],
+      ["JWT", "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c", "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"],
+      ["GitHub PAT", synthGhPat, synthGhPat],
+      ["Stripe live key", synthStripe, synthStripe],
+      ["Anthropic key", synthAnthropic, synthAnthropic],
+      ["mcpfs access token", "mcpfs_at_abcdefghijklmnopqrstuvwxyz0123", "mcpfs_at_abcdefghijklmnopqrstuvwxyz0123"],
+      ["AWS key", synthAws, synthAws],
+      ["JSON access_token", '{"access_token":"secret_json_val_999"}', "secret_json_val_999"],
+      ["URL creds", "https://alice:superpass123@example.org/db", "superpass123"],
+    ];
+
+    for (const [label, input, leaked] of cases) {
+      const scrubbed = redactText(input, pats);
+      expect(scrubbed, `failed case: ${label}`).not.toContain(leaked);
+      expect(scrubbed, `expected [REDACTED] for ${label}`).toContain("[REDACTED]");
+    }
+    // Short (<12 char) non-structural strings must not be over-redacted
+    expect(redactText("short11chr!", pats)).toBe("short11chr!");
+  });
+
+  test("untrusted text sanitization (I12) & linear-time search (I4)", () => {
+    const dirty = "\x1b[31mEvil\x1b[0m\u202e\n\tTool\u200b   Name";
+    expect(sanitizeUntrustedText(dirty, 50)).toBe("Evil Tool Name");
+    expect(scoreLinearQuery("billing invoice", ["billing.get_invoice", "Fetch invoice PDF"])).toBeGreaterThan(0);
+    expect(scoreLinearQuery("(a+)+$", ["billing.get_invoice", "Fetch invoice PDF"])).toBe(0);
+    expect(generatePrefixedId("act", 22)).toMatch(/^act_[0-9A-Za-z]{22}$/);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 2. Real-Runtime Cloudflare `workerd` E2E Tests (`wrangler dev`)
+// ---------------------------------------------------------------------------
+
+describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
+  let wranglerProc;
+  let persistDir;
+
+  beforeAll(async () => {
+    persistDir = mkdtempSync(join(tmpdir(), "mcpfs-wrangler-state-"));
+    wranglerProc = Bun.spawn(
+      [
+        "bunx",
+        "wrangler",
+        "dev",
+        "--port",
+        String(TEST_PORT),
+        "--ip",
+        "127.0.0.1",
+        "--persist-to",
+        persistDir,
+        "--var",
+        "ALLOWED_EMAILS:alice@acme.example",
+        "--var",
+        "ALLOW_DEV_OAUTH_BYPASS:true",
+        "--var",
+        "MCPFS_MASTER_KEY:test-master-key-for-wrangler-dev-only-0123456789",
+      ],
+      { cwd: APP_DIR, stdout: "pipe", stderr: "pipe" }
+    );
+
+    let ready = false;
+    for (let i = 0; i < 80; i++) {
+      try {
+        const r = await fetch(`${BASE_URL}/health`, { headers: { "X-Request-Id": "boot-probe" } });
+        if (r.ok) {
+          ready = true;
+          break;
+        }
+      } catch {}
+      await Bun.sleep(150);
+    }
+    if (!ready) throw new Error("wrangler dev failed to become ready on port " + TEST_PORT);
+  }, 20000);
+
+  afterAll(() => {
+    try { wranglerProc?.kill(); } catch {}
+    if (persistDir) rmSync(persistDir, { recursive: true, force: true });
+  });
+
+  async function doOAuthLogin(machineName = "mac-studio") {
+    const verifier = "v".repeat(48) + Math.random().toString(36).slice(2, 10);
+    const challenge = await sha256Base64Url(verifier);
+    const redirectUri = "http://127.0.0.1:43210/callback";
+
+    // Step 1: GET /oauth/authorize consent page (with allowed operator email)
+    const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}`;
+    const getResp = await fetch(authUrl, { headers: { "X-Dev-Auth-Email": "alice@acme.example" } });
+    expect(getResp.status).toBe(200);
+    const html = await getResp.text();
+    const csrfMatch = html.match(/name="csrf_token" value="([^"]+)"/);
+    expect(csrfMatch).not.toBeNull();
+
+    // Step 2: POST /oauth/authorize -> 302 with single-use auth code
+    const postResp = await fetch(`${BASE_URL}/oauth/authorize`, {
+      method: "POST",
+      redirect: "manual",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Dev-Auth-Email": "alice@acme.example",
+      },
+      body: new URLSearchParams({
+        csrf_token: csrfMatch[1],
+        client_id: "mcpfs-cli",
+        redirect_uri: redirectUri,
+        state: "st-1",
+        code_challenge: challenge,
+        machine_name: machineName,
+      }),
+    });
+    expect(postResp.status).toBe(302);
+    const loc = new URL(postResp.headers.get("location"));
+    const code = loc.searchParams.get("code");
+    expect(code).toBeTruthy();
+
+    // Step 3: POST /oauth/token with PKCE code_verifier
+    const tokResp = await fetch(`${BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        grant_type: "authorization_code",
+        code,
+        redirect_uri: redirectUri,
+        code_verifier: verifier,
+      }),
+    });
+    expect(tokResp.status).toBe(200);
+    return await tokResp.json();
+  }
+
+  test("GET /health SemVer + X-Request-Id + SPA routes (02-cloudflare-cd.md)", async () => {
+    const r = await fetch(`${BASE_URL}/health`, { headers: { "X-Request-Id": "req-health-1" } });
+    expect(r.status).toBe(200);
+    expect(r.headers.get("x-request-id")).toBe("req-health-1");
+    expect(await r.json()).toEqual({ ok: true, name: "acme-mcpfs", version: "0.1.0", commit: "dev" });
+
+    const spaRoot = await fetch(`${BASE_URL}/`);
+    expect(spaRoot.status).toBe(200);
+    expect(await spaRoot.text()).toContain("mcpfs Central Gateway");
+
+    const spaFallback = await fetch(`${BASE_URL}/activity/live`);
+    expect(spaFallback.status).toBe(200);
+    expect(await spaFallback.text()).toContain("mcpfs Central Gateway");
+  });
+
+  test("OAuth 2.1 enforces explicit ALLOWED_EMAILS (I14), PKCE, rotation, and reuse family revocation", async () => {
+    // Unlisted email rejected (403)
+    const denied = await fetch(
+      `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256`,
+      { headers: { "X-Dev-Auth-Email": "intruder@acme.example" } }
+    );
+    expect(denied.status).toBe(403);
+
+    // Non-loopback redirect rejected
+    const badRedir = await fetch(
+      `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("https://evil.example.org/cb")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256`,
+      { headers: { "X-Dev-Auth-Email": "alice@acme.example" } }
+    );
+    expect(badRedir.status).toBe(400);
+
+    // Happy-path PKCE login + rotation
+    const tok1 = await doOAuthLogin("rotation-mac");
+    expect(tok1.access_token.startsWith("mcpfs_at_")).toBe(true);
+    expect(tok1.refresh_token.startsWith("mcpfs_rt_")).toBe(true);
+
+    const rotResp = await fetch(`${BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: tok1.refresh_token }),
+    });
+    expect(rotResp.status).toBe(200);
+    const tok2 = await rotResp.json();
+    expect(tok2.access_token).not.toBe(tok1.access_token);
+
+    // Reusing old refresh_token revokes the entire machine family!
+    const reuseResp = await fetch(`${BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: tok1.refresh_token }),
+    });
+    expect(reuseResp.status).toBe(400);
+
+    // Even the newer tok2 is now rejected with 401
+    const afterRevoke = await fetch(`${BASE_URL}/api/apps`, {
+      headers: { Authorization: `Bearer ${tok2.access_token}` },
+    });
+    expect(afterRevoke.status).toBe(401);
+  });
+
+  test("4-tool Code Mode, child-app sync (bundled-ts + collision rejection), zero-egress run_code, telemetry, WS & 1-click revoke", async () => {
+    const session = await doOAuthLogin("studio-e2e");
+    const authHeaders = {
+      Authorization: `Bearer ${session.access_token}`,
+      "Content-Type": "application/json",
+      "X-MCPFS-Worker": "worker-e2e-1",
+      "X-MCPFS-Repo": "company-setup",
+    };
+
+    // Streaming >256 KiB body -> HTTP 413 (I2)
+    const big = JSON.stringify({ jsonrpc: "2.0", id: 99, method: "ping", params: { pad: "x".repeat(280 * 1024) } });
+    const r413 = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: new ReadableStream({
+        start(c) {
+          c.enqueue(new TextEncoder().encode(big));
+          c.close();
+        },
+      }),
+    });
+    expect(r413.status).toBe(413);
+
+    // tools/list returns strictly 4 Code Mode tools
+    const listResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+    });
+    const listJson = await listResp.json();
+    expect(listJson.result.tools.map((t) => t.name)).toEqual([
+      "search_tools",
+      "describe_tool",
+      "call_tool",
+      "run_code",
+    ]);
+
+    // Intra-app collision rejected atomically
+    const dupSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        app: "billing",
+        tools: [
+          { name: "calc", mode: "bundled-ts", bundled_source: "export default async () => 1;" },
+          { name: "calc", mode: "bundled-ts", bundled_source: "export default async () => 2;" },
+        ],
+      }),
+    });
+    expect(dupSync.status).toBe(400);
+
+    // Valid child-app sync with bundled-ts tool
+    const okSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        app: "billing",
+        tools: [
+          {
+            name: "sum_invoices",
+            mode: "bundled-ts",
+            description: "Sum invoice amounts in cents",
+            inputSchema: { type: "object", properties: { items: { type: "array" } } },
+            bundled_source: `export default async function(args) {
+              const items = Array.isArray(args.items) ? args.items : [];
+              return { total_cents: items.reduce((a, b) => a + Number(b || 0), 0), count: items.length };
+            }`,
+          },
+        ],
+      }),
+    });
+    expect(okSync.status).toBe(200);
+
+    // Connect Hibernatable WebSocket to observe live call stream + ping/pong
+    const ws = new WebSocket(`ws://127.0.0.1:${TEST_PORT}/api/events`, {
+      headers: { Authorization: `Bearer ${session.access_token}` },
+    });
+    const wsMsgs = [];
+    let pongSeen = false;
+    let closeCode = 0;
+    await new Promise((resolveOpen, rejectOpen) => {
+      ws.addEventListener("open", () => {
+        ws.send("ping");
+        resolveOpen();
+      });
+      ws.addEventListener("error", rejectOpen);
+      ws.addEventListener("message", (ev) => {
+        if (ev.data === "pong") { pongSeen = true; return; }
+        try { wsMsgs.push(JSON.parse(ev.data)); } catch {}
+      });
+      ws.addEventListener("close", (ev) => { closeCode = ev.code; });
+    });
+
+    // 1. Live search_tools finds billing.sum_invoices immediately
+    const searchResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: { name: "search_tools", arguments: { query: "invoice" } },
+      }),
+    });
+    const searchJson = await searchResp.json();
+    expect(searchJson.result.structuredContent.tools[0].full_name).toBe("billing.sum_invoices");
+
+    // 2. run_code composes mcpfs.billing.sum_invoices() inside zero-egress Dynamic Worker
+    const runResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "run_code",
+          arguments: {
+            code: `
+              console.log("computing total");
+              const res = await mcpfs.billing.sum_invoices({ items: [100, 250, 50] });
+              return { doubled: res.total_cents * 2, count: res.count };
+            `,
+          },
+        },
+      }),
+    });
+    const runJson = await runResp.json();
+    expect(runJson.result.isError).toBe(false);
+    expect(runJson.result.structuredContent.result).toEqual({ doubled: 800, count: 3 });
+    expect(runJson.result.structuredContent.tool_calls).toBe(1);
+
+    // 3. run_code strictly blocks outbound fetch() (globalOutbound: null)
+    const egressResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 4,
+        method: "tools/call",
+        params: {
+          name: "run_code",
+          arguments: { code: `await fetch("https://example.com"); return "escaped";` },
+        },
+      }),
+    });
+    const egressJson = await egressResp.json();
+    expect(egressJson.result.isError).toBe(true);
+    expect(egressJson.result.structuredContent.error_class).toBe("policy_denied");
+
+    // 4. Local omlx-local telemetry batch ingest
+    const telResp = await fetch(`${BASE_URL}/api/telemetry/batch`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify({
+        events: [
+          { request_id: "loc-1", app: "omlx-local", tool: "run_local_coder", status: "ok", duration_ms: 42 },
+          { request_id: "loc-2", app: "omlx-local", tool: "list_local_models", status: "ok", duration_ms: 8 },
+        ],
+      }),
+    });
+    expect(telResp.status).toBe(200);
+
+    // 5. Verify stats rollups (local_first_pct + total_calls) & activity feed (metadata-only)
+    const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: authHeaders })).json();
+    expect(stats.total_calls).toBeGreaterThanOrEqual(5);
+    expect(stats.local_calls).toBe(2);
+    expect(stats.local_first_pct).toBeGreaterThan(0);
+
+    const activity = await (await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: authHeaders })).json();
+    expect(activity.calls.length).toBeGreaterThanOrEqual(5);
+    expect(activity.calls[0].id).toMatch(/^act_[0-9A-Za-z]{22}$/);
+    expect("payload" in activity.calls[0]).toBe(false);
+
+    // Confirm WS received pong + live call.recorded events
+    await Bun.sleep(150);
+    expect(pongSeen).toBe(true);
+    expect(wsMsgs.some((m) => m.type === "call.recorded")).toBe(true);
+
+    // 6. 1-click machine revocation closes WS with 4401 and rejects subsequent requests with 401
+    const revokeResp = await fetch(`${BASE_URL}/api/machines/${session.machine_id}/revoke`, {
+      method: "POST",
+      headers: { "X-Dev-Auth-Email": "alice@acme.example" },
+    });
+    expect(revokeResp.status).toBe(200);
+    await Bun.sleep(150);
+    expect(closeCode).toBe(4401);
+
+    const postRevoke = await fetch(`${BASE_URL}/api/stats`, { headers: authHeaders });
+    expect(postRevoke.status).toBe(401);
+  });
+});
