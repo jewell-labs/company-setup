@@ -65,6 +65,7 @@ export function ensureAccountSchema(sql) {
     CREATE TABLE IF NOT EXISTS oauth_csrf (
       token_hash TEXT PRIMARY KEY,
       email TEXT NOT NULL,
+      scopes TEXT NOT NULL DEFAULT '',
       expires_at INTEGER NOT NULL
     );
 
@@ -126,6 +127,7 @@ export function ensureAccountSchema(sql) {
 
   ensureColumn(sql, "machine_sessions", "scopes", "TEXT NOT NULL DEFAULT ''");
   ensureColumn(sql, "oauth_codes", "scopes", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sql, "oauth_csrf", "scopes", "TEXT NOT NULL DEFAULT ''");
 
   const ver = sql.exec("SELECT v FROM meta WHERE k = 'catalog_version'").toArray();
   if (ver.length === 0) {

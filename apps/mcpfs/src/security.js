@@ -309,6 +309,78 @@ export function resolveSafeEndpoint(rawUrl, allowedHosts = null) {
   return u;
 }
 
+const APEX_PLACEHOLDER_RE = /__apex__/gi;
+const APEX_URL_STRUCTURE_RE =
+  /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.__APEX__(?::\d{1,5})?(?:[/?#].*)?$/;
+const APEX_DOMAIN_RE = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const APEX_SENTINEL = ".apex-placeholder.invalid";
+
+/**
+ * Strictly validate a remote-http URL that may contain the exact `.__APEX__` hostname suffix.
+ * Rejects any `__APEX__` (case-insensitive) outside the exact hostname suffix position.
+ */
+export function validateApexTemplateUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  const matches = trimmed.match(APEX_PLACEHOLDER_RE);
+  if (!matches) {
+    const safe = resolveSafeEndpoint(trimmed);
+    return { url: safe.href, hasPlaceholder: false, parsed: safe, labelPrefix: "" };
+  }
+  if (matches.length !== 1 || matches[0] !== "__APEX__" || !APEX_URL_STRUCTURE_RE.test(trimmed)) {
+    const err = new Error("Invalid __APEX__ placeholder placement; must be https://<subdomain>.__APEX__/...");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  const sentinelUrl = trimmed.replace(".__APEX__", APEX_SENTINEL);
+  let u;
+  try {
+    u = new URL(sentinelUrl);
+  } catch {
+    const err = new Error("Invalid upstream URL");
+    err.errorClass = "invalid_args";
+    throw err;
+  }
+  if (u.protocol !== "https:" || u.username || u.password) {
+    const err = new Error("Upstream URL must use https:// without embedded credentials");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  if (!u.hostname.endsWith(APEX_SENTINEL)) {
+    const err = new Error("Invalid __APEX__ hostname suffix");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  const labelPrefix = u.hostname.slice(0, -APEX_SENTINEL.length);
+  if (!labelPrefix || APEX_PLACEHOLDER_RE.test(labelPrefix) || APEX_PLACEHOLDER_RE.test(`${u.pathname}${u.search}${u.hash}`)) {
+    const err = new Error("Invalid __APEX__ placeholder placement");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  return { url: trimmed, hasPlaceholder: true, parsed: u, labelPrefix };
+}
+
+/**
+ * Render an `https://<subdomain>.__APEX__/...` URL using a validated public `apex` domain
+ * and re-validate the final URL with `resolveSafeEndpoint`.
+ */
+export function renderApexUrl(rawUrl, apex) {
+  const v = validateApexTemplateUrl(rawUrl);
+  if (!v.hasPlaceholder) return v.url;
+  const cleanApex = String(apex || "").trim().toLowerCase().replace(/\.+$/, "");
+  if (!cleanApex || !APEX_DOMAIN_RE.test(cleanApex) || APEX_PLACEHOLDER_RE.test(cleanApex) || isPrivateOrDisallowedHost(cleanApex)) {
+    const err = new Error("Invalid or unconfigured COMPANY_DOMAIN for __APEX__ rendering");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  v.parsed.hostname = `${v.labelPrefix}.${cleanApex}`;
+  if (APEX_PLACEHOLDER_RE.test(v.parsed.href)) {
+    const err = new Error("Unresolved __APEX__ placeholder");
+    err.errorClass = "policy_denied";
+    throw err;
+  }
+  return resolveSafeEndpoint(v.parsed.href).href;
+}
+
 /**
  * Unbiased base62 ID generator (`act_<22 chars>`, ~131 bits entropy).
  */

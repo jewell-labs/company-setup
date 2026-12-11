@@ -44,8 +44,8 @@ export class McpfsAccount extends DurableObject {
   }
 
   // OAuth 2.1 & Machine Sessions
-  createConsentCsrf(email) {
-    return sessions.createConsentCsrf(this.ctx.storage.sql, email);
+  createConsentCsrf(email, scopes = "") {
+    return sessions.createConsentCsrf(this.ctx.storage.sql, email, scopes);
   }
 
   issueAuthCode(params) {

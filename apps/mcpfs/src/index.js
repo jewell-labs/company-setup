@@ -192,6 +192,10 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
     if (!guard.ok) return jsonResponse(requestId, { error: guard.error }, guard.status);
     const body = await readJsonBody(request, 1024 * 1024);
     if (!body.ok) return jsonResponse(requestId, { error: body.error }, body.status);
+    const pruneMissing = Boolean(body.data?.prune_missing);
+    if (pruneMissing && principal.kind !== "operator") {
+      return jsonResponse(requestId, { error: "Operator authorization required for prune_missing" }, 403);
+    }
     const pinnedRepo = String(env?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
     const snapshot =
       body.data?.snapshot && typeof body.data.snapshot === "object"
@@ -200,7 +204,7 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
     if (!snapshot) {
       return jsonResponse(requestId, { error: "No catalog snapshot provided and ARTIFACTS binding unavailable" }, 400);
     }
-    const res = await reconcileArtifactsCatalog({ stub, snapshot, pruneMissing: Boolean(body.data?.prune_missing) });
+    const res = await reconcileArtifactsCatalog({ stub, snapshot, pruneMissing });
     logJson("info", requestId, service, "Reconciled Artifacts catalog", {
       syncedCount: res.synced.length,
       deletedCount: res.deleted.length,

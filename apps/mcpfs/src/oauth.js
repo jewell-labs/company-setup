@@ -259,6 +259,7 @@ export function handleOAuthMetadata(request, requestId) {
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
+      scopes_supported: [...ALLOWED_SCOPES],
       authorization_response_iss_parameter_supported: true,
     },
     { headers: { "X-Request-Id": requestId } }
@@ -299,7 +300,7 @@ export async function handleOAuthAuthorize(request, env, stub, requestId) {
     }
 
     const redirectOrigin = new URL(redirectUri).origin;
-    const csrfToken = await stub.createConsentCsrf(auth.email);
+    const csrfToken = await stub.createConsentCsrf(auth.email, parsedScope.scopeString);
     const scopeNotice = parsedScope.scopes.includes("catalog:write")
       ? `\n  <p>Requested permission: publish child-app catalog (<code>catalog:write</code>)</p>`
       : "";

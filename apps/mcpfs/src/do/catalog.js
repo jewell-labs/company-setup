@@ -10,7 +10,7 @@ import {
   buildRedactionPatterns,
   decryptSecret,
   encryptSecret,
-  resolveSafeEndpoint,
+  renderApexUrl,
   sanitizeUntrustedText,
   scoreLinearQuery,
 } from "../security.js";
@@ -90,18 +90,8 @@ export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast, 
     let bundledSource = null;
 
     if (mode === "remote-http") {
-      let rawEndpoint = String(rawTool.endpoint_url || rawTool.url || "");
-      if (rawEndpoint.includes("__APEX__")) {
-        const apex = String(companyDomain || "").trim();
-        if (apex) {
-          rawEndpoint = rawEndpoint.replaceAll("__APEX__", apex);
-        }
-      }
-      if (rawEndpoint.includes("__APEX__")) {
-        return { ok: false, error: `Tool '${fullName}' contains unresolved __APEX__ placeholder` };
-      }
       try {
-        endpointUrl = resolveSafeEndpoint(rawEndpoint).href;
+        endpointUrl = renderApexUrl(rawTool.endpoint_url || rawTool.url, companyDomain);
       } catch (err) {
         return { ok: false, error: `Tool '${fullName}' invalid remote-http URL: ${err.message}` };
       }

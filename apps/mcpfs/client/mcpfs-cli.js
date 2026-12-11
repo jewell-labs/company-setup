@@ -46,6 +46,40 @@ import { fetchBrokerHeaders } from "./headers-helper.js";
 const APP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const MAX_BUNDLED_TOOL_BYTES = 64 * 1024;
+const APEX_PLACEHOLDER_RE = /__apex__/gi;
+const APEX_URL_STRUCTURE_RE =
+  /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.__APEX__(?::\d{1,5})?(?:[/?#].*)?$/;
+const APEX_SENTINEL = ".apex-placeholder.invalid";
+
+export function validateApexTemplateUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  const matches = trimmed.match(APEX_PLACEHOLDER_RE);
+  if (!matches) {
+    let u;
+    try { u = new URL(trimmed); } catch {
+      throw new Error("Invalid upstream URL");
+    }
+    if (u.protocol !== "https:" || u.username || u.password) {
+      throw new Error("Upstream URL must use https:// without embedded credentials");
+    }
+    return { url: u.href, hasPlaceholder: false };
+  }
+  if (matches.length !== 1 || matches[0] !== "__APEX__" || !APEX_URL_STRUCTURE_RE.test(trimmed)) {
+    throw new Error("Invalid __APEX__ placeholder placement; must be https://<subdomain>.__APEX__/...");
+  }
+  let u;
+  try { u = new URL(trimmed.replace(".__APEX__", APEX_SENTINEL)); } catch {
+    throw new Error("Invalid upstream URL");
+  }
+  if (u.protocol !== "https:" || u.username || u.password || !u.hostname.endsWith(APEX_SENTINEL)) {
+    throw new Error("Upstream URL must use https:// without embedded credentials");
+  }
+  const labelPrefix = u.hostname.slice(0, -APEX_SENTINEL.length);
+  if (!labelPrefix || APEX_PLACEHOLDER_RE.test(labelPrefix) || APEX_PLACEHOLDER_RE.test(`${u.pathname}${u.search}${u.hash}`)) {
+    throw new Error("Invalid __APEX__ placeholder placement");
+  }
+  return { url: trimmed, hasPlaceholder: true };
+}
 
 const SECRET_SCAN_RULES = [
   { id: "private-key", regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
@@ -181,17 +215,11 @@ export async function stageChildApp(repoDir) {
     }
 
     if (srv.mode === "remote-http") {
-      const rawUrl = String(srv.url || "").trim();
-      const hasApexPlaceholder = rawUrl.includes("__APEX__");
-      const urlForValidation = hasApexPlaceholder ? rawUrl.replaceAll("__APEX__", "example.com") : rawUrl;
-      let u;
-      try { u = new URL(urlForValidation); } catch {
-        throw new Error(`Invalid remote-http URL in server '${serverKey}'`);
+      let validated;
+      try { validated = validateApexTemplateUrl(srv.url); } catch (err) {
+        throw new Error(`remote-http server '${serverKey}' invalid URL: ${err.message}`);
       }
-      if (u.protocol !== "https:" || u.username || u.password) {
-        throw new Error(`remote-http server '${serverKey}' must use https:// without embedded credentials`);
-      }
-      const endpointUrl = hasApexPlaceholder ? rawUrl : u.href;
+      const endpointUrl = validated.url;
       const declared = Array.isArray(srv.tools) ? srv.tools : [];
       for (const t of declared) {
         const name = String(t?.name || "").trim();

@@ -196,6 +196,22 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
     const toolsResp = await (await fetch(`${BASE_URL}/api/tools?q=rank`, { headers: authHeaders })).json();
     expect(toolsResp.tools.some((t) => t.full_name === "evals-bench.rank_models")).toBe(true);
 
+    // Verify remote-http __APEX__ placeholder rendered to COMPANY_DOMAIN (acme.example) via Artifacts sync path
+    const descResp = await (
+      await fetch(`${BASE_URL}/mcp`, {
+        method: "POST",
+        headers: authHeaders,
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 9,
+          method: "tools/call",
+          params: { name: "describe_tool", arguments: { name: "evals-bench.get_routing_summary" } },
+        }),
+      })
+    ).json();
+    expect(descResp.result.isError).toBe(false);
+    expect(descResp.result.structuredContent.endpoint_url).toBe("https://bench.acme.example/mcp");
+
     // Execute pilot bundled-ts tool inside real Dynamic Worker via call_tool
     const callResp = await (
       await fetch(`${BASE_URL}/mcp`, {

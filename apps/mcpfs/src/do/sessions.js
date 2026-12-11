@@ -12,13 +12,14 @@ import {
   timingSafeEqualStr,
 } from "../security.js";
 
-export async function createConsentCsrf(sql, email) {
+export async function createConsentCsrf(sql, email, scopes = "") {
   const raw = randomToken(24);
   const hash = await sha256Hex(raw);
   sql.exec(
-    "INSERT INTO oauth_csrf (token_hash, email, expires_at) VALUES (?, ?, ?)",
+    "INSERT INTO oauth_csrf (token_hash, email, scopes, expires_at) VALUES (?, ?, ?, ?)",
     hash,
     String(email).toLowerCase(),
+    String(scopes || ""),
     Date.now() + 10 * 60 * 1000
   );
   return raw;
@@ -26,11 +27,15 @@ export async function createConsentCsrf(sql, email) {
 
 export async function issueAuthCode(sql, { email, csrfToken, clientId, redirectUri, codeChallenge, machineName, scopes = "" }) {
   const csrfHash = await sha256Hex(csrfToken);
-  const rows = sql.exec("SELECT email, expires_at FROM oauth_csrf WHERE token_hash = ?", csrfHash).toArray();
+  const rows = sql.exec("SELECT email, scopes, expires_at FROM oauth_csrf WHERE token_hash = ?", csrfHash).toArray();
   if (rows.length === 0) return { ok: false, error: "Invalid or expired CSRF token" };
   sql.exec("DELETE FROM oauth_csrf WHERE token_hash = ?", csrfHash);
   if (rows[0].expires_at < Date.now() || !timingSafeEqualStr(rows[0].email, String(email).toLowerCase())) {
     return { ok: false, error: "CSRF token expired or email mismatch" };
+  }
+  const boundScopes = String(rows[0].scopes || "");
+  if (!timingSafeEqualStr(boundScopes, String(scopes || ""))) {
+    return { ok: false, error: "CSRF scope mismatch" };
   }
 
   const code = randomToken(32);

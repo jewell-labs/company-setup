@@ -10,8 +10,8 @@ import {
   APP_SLUG_RE,
   MAX_BUNDLED_TOOL_BYTES,
   TOOL_NAME_RE,
-  resolveSafeEndpoint,
   sanitizeUntrustedText,
+  validateApexTemplateUrl,
 } from "./security.js";
 
 const TEXT_ENC = new TextEncoder();
@@ -57,8 +57,8 @@ function validateAppEntry(appSlug, rawManifest, bundledMap) {
     if (srv.mode === "local-stdio" || srv.scope === "local-only") continue;
 
     if (srv.mode === "remote-http") {
-      let safeUrl;
-      try { safeUrl = resolveSafeEndpoint(srv.url); } catch (err) {
+      let validated;
+      try { validated = validateApexTemplateUrl(srv.url); } catch (err) {
         return { error: `Invalid remote-http URL in server '${serverKey}': ${err.message}` };
       }
       for (const t of Array.isArray(srv.tools) ? srv.tools : []) {
@@ -69,7 +69,7 @@ function validateAppEntry(appSlug, rawManifest, bundledMap) {
         stagedTools.push({
           name,
           mode: "remote-http",
-          endpoint_url: safeUrl.href,
+          endpoint_url: validated.url,
           description: sanitizeUntrustedText(t?.description || "", 300),
           inputSchema: t?.inputSchema || { type: "object", properties: {} },
         });
