@@ -2,7 +2,7 @@
  * Multimodal System-1 consensus (`decide_multimodal`) over text, documents, and images.
  */
 
-import { readFileSync, statSync } from "node:fs";
+import { closeSync, openSync, readFileSync, readSync, statSync } from "node:fs";
 import { extname } from "node:path";
 import {
   SYSTEM_ONE_MODELS,
@@ -55,11 +55,19 @@ function formatDocumentInputs(documents = []) {
     } else if (typeof doc === "object") {
       const title = doc.title || doc.path || "Document";
       let content = typeof doc.content === "string" ? doc.content : "";
+      const budget = Math.min(MAX_DOC_BYTES, remaining);
       if (!content && doc.path) {
         const safePath = resolveSafeLocalFile(doc.path);
-        content = readFileSync(safePath, "utf8");
+        const fd = openSync(safePath, "r");
+        try {
+          const buf = Buffer.allocUnsafe(budget);
+          const bytesRead = readSync(fd, buf, 0, budget, 0);
+          content = buf.subarray(0, bytesRead).toString("utf8");
+        } finally {
+          closeSync(fd);
+        }
       }
-      const slice = content.slice(0, Math.min(MAX_DOC_BYTES, remaining));
+      const slice = content.slice(0, budget);
       if (slice) {
         blocks.push(`--- ${title} ---\n${slice}`);
         remaining -= slice.length;

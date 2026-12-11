@@ -29,10 +29,17 @@ export function buildMultimodalState(text, documents = []) {
   return parts.join("\n\n") || "(empty input)";
 }
 
+function parseStrictFinite(raw) {
+  if (raw === null || raw === undefined || typeof raw === "boolean") return Number.NaN;
+  if (typeof raw === "string" && raw.trim() === "") return Number.NaN;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : Number.NaN;
+}
+
 /**
  * Merge calibrated SystemOne answers across one or more models.
- * Fail-closed: ignores non-finite values, never defaults missing `noul` to `0.5`
- * or missing `score` to `0`, and unions question keys across all valid models.
+ * Fail-closed: ignores non-finite/null/empty/boolean values, never defaults missing
+ * `noul` to `0.5` or missing `score` to `0`, and unions question keys across all valid models.
  */
 export function mergeSystemOneConsensus(results) {
   const valid = (results || []).filter((r) => r && r.ok && isValidSystemOneAnswers(r.answers));
@@ -55,7 +62,7 @@ export function mergeSystemOneConsensus(results) {
 
     if (kind === "noul") {
       const vals = matching
-        .map((a) => Number(a.noul))
+        .map((a) => parseStrictFinite(a.noul))
         .filter((v) => Number.isFinite(v) && v >= 0 && v <= 1);
       if (vals.length === 0) continue;
       const avg = vals.reduce((s, v) => s + v, 0) / vals.length;
@@ -71,27 +78,34 @@ export function mergeSystemOneConsensus(results) {
       );
       if (withProbs.length === 0) continue;
       const probs = {};
+      let validVoteCount = 0;
       for (const a of withProbs) {
+        const entryProbs = [];
         for (const [k, rawV] of Object.entries(a.probabilities)) {
-          const v = Number(rawV);
-          if (Number.isFinite(v) && v >= 0) {
-            probs[k] = (probs[k] || 0) + v / withProbs.length;
-          }
+          const v = parseStrictFinite(rawV);
+          if (Number.isFinite(v) && v >= 0) entryProbs.push([k, v]);
+        }
+        if (entryProbs.length === 0) continue;
+        validVoteCount += 1;
+        for (const [k, v] of entryProbs) {
+          probs[k] = (probs[k] || 0) + v;
         }
       }
-      const sorted = Object.entries(probs).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
-      if (sorted.length === 0) continue;
+      if (validVoteCount === 0) continue;
+      const sorted = Object.entries(probs)
+        .map(([k, sum]) => [k, sum / validVoteCount])
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
       const [bestChoice, bestConf] = sorted[0];
       consensus[q] = {
         type: "choice",
         choice: bestChoice,
         confidence: Number(bestConf.toFixed(4)),
         probabilities: Object.fromEntries(sorted.map(([k, v]) => [k, Number(v.toFixed(4))])),
-        votes: withProbs.length,
+        votes: validVoteCount,
       };
     } else if (kind === "score") {
       const vals = matching
-        .map((a) => Number(a.score))
+        .map((a) => parseStrictFinite(a.score))
         .filter((v) => Number.isFinite(v));
       if (vals.length === 0) continue;
       const avg = vals.reduce((s, v) => s + v, 0) / vals.length;

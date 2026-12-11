@@ -128,6 +128,19 @@ describe("rank_models.ts bundled-ts tool invariants", () => {
     expect(res.recommended?.model).toBe("frontier-cloud");
   });
 
+  test("drops malformed candidates with null/empty/boolean pass_rate", async () => {
+    const res = await rankModels({
+      min_pass_rate: 0,
+      candidates: [
+        { model: "null-pr", tier: "local", pass_rate: null },
+        { model: "empty-pr", tier: "local", pass_rate: "" },
+        { model: "bool-pr", tier: "local", pass_rate: false },
+      ],
+    });
+    expect(res.ranked.length).toBe(0);
+    expect(res.recommended).toBeNull();
+  });
+
   test("prefers qualified local model when accuracy is near parity with cloud", async () => {
     const res = await rankModels({
       min_pass_rate: 0.85,
@@ -176,5 +189,14 @@ describe("SystemOne consensus invariants (systemone.js)", () => {
       votes: 1,
     });
     expect(consensus.q_bad).toBeUndefined();
+
+    // Regression: null, empty string, and boolean noul/score must NOT coerce to 0
+    const nullCoercion = mergeSystemOneConsensus([
+      { ok: true, answers: { q: { type: "noul", noul: 0.9 }, s: { type: "score", score: null } } },
+      { ok: true, answers: { q: { type: "noul", noul: null }, s: { type: "score", score: "" } } },
+      { ok: true, answers: { q: { type: "noul", noul: "" }, s: { type: "score", score: false } } },
+    ]);
+    expect(nullCoercion.q).toEqual({ type: "noul", noul: 0.9, decision: true, votes: 1 });
+    expect(nullCoercion.s).toBeUndefined();
   });
 });

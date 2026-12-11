@@ -17,11 +17,15 @@ interface RankInput {
 
 const MAX_CANDIDATES = 200;
 
+function hasStrictFiniteNumber(raw: unknown): boolean {
+  if (raw === null || raw === undefined || typeof raw === "boolean") return false;
+  if (typeof raw === "string" && raw.trim() === "") return false;
+  return Number.isFinite(Number(raw));
+}
+
 function parseFiniteOrDefault(raw: unknown, fallback: number, min: number, max: number): number {
-  if (raw === null || raw === undefined || raw === "") return fallback;
-  const n = Number(raw);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
+  if (!hasStrictFiniteNumber(raw)) return fallback;
+  return Math.min(max, Math.max(min, Number(raw)));
 }
 
 export default async function rankModels(args: RankInput = {}) {
@@ -30,7 +34,7 @@ export default async function rankModels(args: RankInput = {}) {
   const localBonus = parseFiniteOrDefault(args.local_bonus, 0.06, 0, 0.2);
 
   const scored = rawCandidates
-    .filter((c): c is ModelCandidate => Boolean(c && typeof c === "object" && Number.isFinite(Number(c.pass_rate))))
+    .filter((c): c is ModelCandidate => Boolean(c && typeof c === "object" && hasStrictFiniteNumber(c.pass_rate)))
     .map((c) => {
       const passRate = Math.max(0, Math.min(1, Number(c.pass_rate)));
       const latencyMs = parseFiniteOrDefault(c.latency_ms, 1000, 0, 600_000);
