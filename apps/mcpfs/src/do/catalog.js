@@ -10,7 +10,7 @@ import {
   buildRedactionPatterns,
   decryptSecret,
   encryptSecret,
-  resolveSafeEndpoint,
+  renderApexUrl,
   sanitizeUntrustedText,
   scoreLinearQuery,
 } from "../security.js";
@@ -63,7 +63,7 @@ export async function computeRedactionPatterns(sql, masterKey) {
   return buildRedactionPatterns(secrets);
 }
 
-export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast) {
+export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast, companyDomain = "") {
   const cleanApp = String(app || "").trim().toLowerCase();
   if (!APP_SLUG_RE.test(cleanApp)) {
     return { ok: false, error: `Invalid app slug: '${cleanApp}' (expected /^[a-z0-9][a-z0-9-]{0,47}$/)` };
@@ -91,7 +91,7 @@ export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast) 
 
     if (mode === "remote-http") {
       try {
-        endpointUrl = resolveSafeEndpoint(rawTool.endpoint_url || rawTool.url).href;
+        endpointUrl = renderApexUrl(rawTool.endpoint_url || rawTool.url, companyDomain);
       } catch (err) {
         return { ok: false, error: `Tool '${fullName}' invalid remote-http URL: ${err.message}` };
       }

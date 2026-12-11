@@ -10,12 +10,15 @@ import {
   isPrivateOrDisallowedHost,
   redactText,
   redactValue,
+  renderApexUrl,
   resolveSafeEndpoint,
   sanitizeUntrustedText,
   scoreLinearQuery,
   sha256Base64Url,
   timingSafeEqualStr,
+  validateApexTemplateUrl,
 } from "../src/security.js";
+import { validateApexTemplateUrl as cliValidateApexTemplateUrl } from "../client/mcpfs-cli.js";
 import { verifyCloudflareAccessJwt } from "../src/oauth.js";
 
 const APP_DIR = resolve(import.meta.dir, "..");
@@ -183,6 +186,73 @@ describe("security primitives & invariants", () => {
     expect(scoreLinearQuery("(a+)+$", ["billing.get_invoice", "Fetch invoice PDF"])).toBe(0);
     expect(generatePrefixedId("act", 22)).toMatch(/^act_[0-9A-Za-z]{22}$/);
   });
+
+  test("strict __APEX__ template URL validation & rendering blocks host/path/cred injection (Worker & CLI parity)", () => {
+    expect(renderApexUrl("https://bench.__APEX__/mcp", "acme.example")).toBe("https://bench.acme.example/mcp");
+    expect(renderApexUrl("https://api.v2.__APEX__/mcp?x=1", "ACME.EXAMPLE")).toBe("https://api.v2.acme.example/mcp?x=1");
+    expect(cliValidateApexTemplateUrl("https://bench.__APEX__/mcp").url).toBe("https://bench.__APEX__/mcp");
+
+    const badUrls = [
+      "https://bench.__APEX__.evil.example.com/mcp",
+      "https://__APEX__@example.com/mcp",
+      "https://evil.example.com/__APEX__",
+      "http://bench.__APEX__/mcp",
+      "https://__APEX__evil.example.com/mcp",
+      "https://bench.__apex__/mcp",
+      "https://bench.__APEX__/mcp?q=__apex__",
+      "https://user:pass@bench.__APEX__/mcp",
+      "https://__APEX__/mcp",
+    ];
+    for (const u of badUrls) {
+      expect(() => validateApexTemplateUrl(u), `worker should reject ${u}`).toThrow();
+      expect(() => cliValidateApexTemplateUrl(u), `cli should reject ${u}`).toThrow();
+      expect(() => renderApexUrl(u, "acme.example"), `render should reject ${u}`).toThrow();
+    }
+
+    for (const badApex of ["", "localhost", "127.0.0.1", "foo.internal", "__APEX__.com", "127.1", "10.1", "0177.0.0.1"]) {
+      expect(() => renderApexUrl("https://bench.__APEX__/mcp", badApex), `bad apex ${badApex}`).toThrow();
+    }
+  });
+
+  test("__APEX__ placeholder cannot hide behind percent-encoding or fullwidth Unicode (Worker & CLI parity)", () => {
+    const evasions = [
+      "https://bench.__%41PEX__/mcp",
+      "https://bench.%5f%5fAPEX%5f%5f/mcp",
+      "https://bench.__\uff21PEX__/mcp",
+      "https://bench.__APE%58__/mcp",
+    ];
+    for (const u of evasions) {
+      expect(() => validateApexTemplateUrl(u), `worker should reject ${u}`).toThrow();
+      expect(() => cliValidateApexTemplateUrl(u), `cli should reject ${u}`).toThrow();
+      expect(() => renderApexUrl(u, "acme.example"), `render should reject ${u}`).toThrow();
+    }
+  });
+
+  test("CLI rejects private/loopback/metadata upstream hosts for plain URLs (Worker parity)", () => {
+    for (const u of [
+      "https://127.0.0.1/mcp",
+      "https://127.1/mcp",
+      "https://localhost/mcp",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://[::1]/mcp",
+      "https://intranet/mcp",
+      "https://metadata.google.internal/mcp",
+    ]) {
+      expect(() => cliValidateApexTemplateUrl(u), `cli should reject ${u}`).toThrow();
+      expect(() => resolveSafeEndpoint(u), `worker should reject ${u}`).toThrow();
+    }
+    expect(cliValidateApexTemplateUrl("https://api.github.com/mcp").url).toBe("https://api.github.com/mcp");
+  });
+
+  test("__APEX__ rendering is stateless across calls and rejects numeric/shorthand apex hosts", () => {
+    // Repeated .test() on a global regex used to alternate results via lastIndex.
+    for (let i = 0; i < 4; i++) {
+      expect(renderApexUrl("https://bench.__APEX__/mcp", "acme.example")).toBe("https://bench.acme.example/mcp");
+    }
+    for (const badApex of ["127.1", "10.1", "0177.0.0.1", "2130706433"]) {
+      expect(() => renderApexUrl("https://bench.__APEX__/mcp", badApex), `bad apex ${badApex}`).toThrow();
+    }
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -237,13 +307,14 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     if (persistDir) rmSync(persistDir, { recursive: true, force: true });
   });
 
-  async function doOAuthLogin(machineName = "mac-studio") {
+  async function doOAuthLogin(machineName = "mac-studio", scope = "") {
     const verifier = "v".repeat(48) + Math.random().toString(36).slice(2, 10);
     const challenge = await sha256Base64Url(verifier);
     const redirectUri = "http://127.0.0.1:43210/callback";
 
     // Step 1: GET /oauth/authorize consent page (with allowed operator email)
-    const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}`;
+    const scopeParam = scope ? `&scope=${encodeURIComponent(scope)}` : "";
+    const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}${scopeParam}`;
     const getResp = await fetch(authUrl, {
       headers: {
         "X-Dev-Auth-Email": "alice@acme.example",
@@ -256,8 +327,21 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     const html = await getResp.text();
     const csrfMatch = html.match(/name="csrf_token" value="([^"]+)"/);
     expect(csrfMatch).not.toBeNull();
+    if (scope.includes("catalog:write")) {
+      expect(html).toContain("Requested permission: publish child-app catalog");
+      expect(html).toContain("catalog:write");
+    }
 
     // Step 2: POST /oauth/authorize -> 302 with single-use auth code
+    const formParams = new URLSearchParams({
+      csrf_token: csrfMatch[1],
+      client_id: "mcpfs-cli",
+      redirect_uri: redirectUri,
+      state: "st-1",
+      code_challenge: challenge,
+      machine_name: machineName,
+    });
+    if (scope) formParams.set("scope", scope);
     const postResp = await fetch(`${BASE_URL}/oauth/authorize`, {
       method: "POST",
       redirect: "manual",
@@ -265,14 +349,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
         "Content-Type": "application/x-www-form-urlencoded",
         "X-Dev-Auth-Email": "alice@acme.example",
       },
-      body: new URLSearchParams({
-        csrf_token: csrfMatch[1],
-        client_id: "mcpfs-cli",
-        redirect_uri: redirectUri,
-        state: "st-1",
-        code_challenge: challenge,
-        machine_name: machineName,
-      }),
+      body: formParams,
     });
     expect(postResp.status).toBe(302);
     const loc = new URL(postResp.headers.get("location"));
@@ -326,6 +403,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     expect(asResp.status).toBe(200);
     const asMeta = await asResp.json();
     expect(asMeta.issuer).toBe(BASE_URL);
+    expect(asMeta.scopes_supported).toEqual(["catalog:write"]);
     expect(asMeta.authorization_response_iss_parameter_supported).toBe(true);
 
     const unauthMcp = await fetch(`${BASE_URL}/mcp`, {
@@ -640,5 +718,176 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
 
     const postRevoke = await fetch(`${BASE_URL}/api/apps`, { headers: authHeaders });
     expect(postRevoke.status).toBe(401);
+  });
+
+  test("OAuth catalog:write scope, refresh preservation, static admin token removal, and __APEX__ rendering", async () => {
+    // (a) Unknown scope rejected with 400 invalid_scope on both GET and POST /oauth/authorize
+    const badScopeResp = await fetch(
+      `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256&scope=bogus`,
+      { headers: { "X-Dev-Auth-Email": "alice@acme.example" } }
+    );
+    expect(badScopeResp.status).toBe(400);
+    const badScopeJson = await badScopeResp.json();
+    expect(badScopeJson.error).toBe("invalid_scope");
+
+    const badPostScope = await fetch(`${BASE_URL}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Dev-Auth-Email": "alice@acme.example",
+      },
+      body: new URLSearchParams({
+        csrf_token: "dummy",
+        client_id: "mcpfs-cli",
+        redirect_uri: "http://127.0.0.1:43210/callback",
+        code_challenge: "a".repeat(44),
+        scope: "bogus",
+      }),
+    });
+    expect(badPostScope.status).toBe(400);
+    expect((await badPostScope.json()).error).toBe("invalid_scope");
+
+    // Scope tampering between GET consent (unscoped) and POST (catalog:write) rejected by CSRF scope binding
+    const unscopedGetHtml = await (
+      await fetch(
+        `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256`,
+        { headers: { "X-Dev-Auth-Email": "alice@acme.example" } }
+      )
+    ).text();
+    const unscopedCsrf = unscopedGetHtml.match(/name="csrf_token" value="([^"]+)"/)[1];
+    const tamperedPost = await fetch(`${BASE_URL}/oauth/authorize`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "X-Dev-Auth-Email": "alice@acme.example",
+      },
+      body: new URLSearchParams({
+        csrf_token: unscopedCsrf,
+        client_id: "mcpfs-cli",
+        redirect_uri: "http://127.0.0.1:43210/callback",
+        code_challenge: "a".repeat(44),
+        scope: "catalog:write",
+      }),
+    });
+    expect(tamperedPost.status).toBe(403);
+
+    // (d) Static X-MCPFS-Admin-Token header does NOT authenticate
+    const staticAdminResp = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-MCPFS-Admin-Token": "any-static-token-value",
+      },
+      body: JSON.stringify({ app: "evals-bench", tools: [] }),
+    });
+    expect(staticAdminResp.status).toBe(401);
+
+    // (c) Default login has empty scope (never granted by default) -> 403 mentioning catalog:write
+    const unscopedTok = await doOAuthLogin("unscoped-mac");
+    expect(unscopedTok.scope).toBe("");
+    const unscopedSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${unscopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ app: "evals-bench", tools: [] }),
+    });
+    expect(unscopedSync.status).toBe(403);
+    const unscopedErr = await unscopedSync.json();
+    expect(unscopedErr.error).toContain("catalog:write");
+
+    // (b) Login with scope=catalog:write -> token has scope "catalog:write" and sync succeeds
+    // (f) remote-http url https://bench.__APEX__/mcp renders COMPANY_DOMAIN (acme.example)
+    const scopedTok = await doOAuthLogin("scoped-mac", "catalog:write");
+    expect(scopedTok.scope).toBe("catalog:write");
+    const syncPayload = {
+      app: "evals-bench",
+      manifest: { $schema_version: "2.0", app: "evals-bench" },
+      tools: [
+        {
+          name: "get_routing_summary",
+          mode: "remote-http",
+          endpoint_url: "https://bench.__APEX__/mcp",
+          description: "Fetch routing summary",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    };
+    const scopedSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${scopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(syncPayload),
+    });
+    expect(scopedSync.status).toBe(200);
+
+    // Verify __APEX__ was rendered to acme.example via describe_tool
+    const descResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${scopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "describe_tool", arguments: { name: "evals-bench.get_routing_summary" } },
+      }),
+    });
+    expect(descResp.status).toBe(200);
+    const descJson = await descResp.json();
+    expect(descJson.result.structuredContent.endpoint_url).toBe("https://bench.acme.example/mcp");
+
+    // (e) Refresh rotation preserves catalog:write scope
+    const refreshedResp = await fetch(`${BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: scopedTok.refresh_token }),
+    });
+    expect(refreshedResp.status).toBe(200);
+    const refreshedTok = await refreshedResp.json();
+    expect(refreshedTok.scope).toBe("catalog:write");
+
+    const postRefreshSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${refreshedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(syncPayload),
+    });
+    expect(postRefreshSync.status).toBe(200);
+
+    // Non-operator machine with catalog:write CANNOT use prune_missing on /api/artifacts/sync (403, no apps deleted)
+    const pruneBlocked = await fetch(`${BASE_URL}/api/artifacts/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${refreshedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ snapshot: {}, prune_missing: true }),
+    });
+    expect(pruneBlocked.status).toBe(403);
+    expect((await pruneBlocked.json()).error).toBe("Operator authorization required for prune_missing");
+
+    const appsStillPresent = await (
+      await fetch(`${BASE_URL}/api/apps`, { headers: { Authorization: `Bearer ${refreshedTok.access_token}` } })
+    ).json();
+    expect(appsStillPresent.apps.some((a) => a.app === "evals-bench")).toBe(true);
+
+    // Same request without prune_missing succeeds for catalog:write machine
+    const noPruneOk = await fetch(`${BASE_URL}/api/artifacts/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${refreshedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ snapshot: {} }),
+    });
+    expect(noPruneOk.status).toBe(200);
   });
 });

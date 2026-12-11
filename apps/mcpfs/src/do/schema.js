@@ -6,6 +6,13 @@ export const RETENTION_RAW_MS = 30 * 24 * 60 * 60 * 1000;
 export const RETENTION_HOURLY_MS = 365 * 24 * 60 * 60 * 1000;
 export const ALARM_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
+function ensureColumn(sql, table, column, definition) {
+  const cols = sql.exec(`PRAGMA table_info(${table})`).toArray();
+  if (!cols.some((c) => c.name === column)) {
+    sql.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
+}
+
 export function ensureAccountSchema(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS meta (
@@ -42,6 +49,7 @@ export function ensureAccountSchema(sql) {
       prev_refresh_hash TEXT,
       refresh_expires_at INTEGER NOT NULL,
       revoked INTEGER NOT NULL DEFAULT 0,
+      scopes TEXT NOT NULL DEFAULT '',
       created_at INTEGER NOT NULL,
       last_used_at INTEGER NOT NULL
     );
@@ -57,6 +65,7 @@ export function ensureAccountSchema(sql) {
     CREATE TABLE IF NOT EXISTS oauth_csrf (
       token_hash TEXT PRIMARY KEY,
       email TEXT NOT NULL,
+      scopes TEXT NOT NULL DEFAULT '',
       expires_at INTEGER NOT NULL
     );
 
@@ -67,6 +76,7 @@ export function ensureAccountSchema(sql) {
       redirect_uri TEXT NOT NULL,
       code_challenge TEXT NOT NULL,
       machine_name TEXT NOT NULL,
+      scopes TEXT NOT NULL DEFAULT '',
       expires_at INTEGER NOT NULL,
       used INTEGER NOT NULL DEFAULT 0
     );
@@ -114,6 +124,10 @@ export function ensureAccountSchema(sql) {
       PRIMARY KEY (hour_bucket, machine_id, app, tool, source)
     ) WITHOUT ROWID;
   `);
+
+  ensureColumn(sql, "machine_sessions", "scopes", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sql, "oauth_codes", "scopes", "TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sql, "oauth_csrf", "scopes", "TEXT NOT NULL DEFAULT ''");
 
   const ver = sql.exec("SELECT v FROM meta WHERE k = 'catalog_version'").toArray();
   if (ver.length === 0) {

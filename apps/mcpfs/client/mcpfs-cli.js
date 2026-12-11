@@ -3,7 +3,7 @@
  * Lean `mcpfs` operator CLI (pure Bun JS, zero dependencies, typed NDJSON output).
  *
  * Commands:
- *   login    [--gateway <url>] [--machine <name>] [--no-open]
+ *   login    [--gateway <url>] [--machine <name>] [--catalog-write] [--no-open]
  *            1-time manual browser OAuth 2.1 (PKCE S256) login -> writes 0600 oauth.json & starts broker
  *   broker   [--daemon]
  *            Start the local 0600 Unix socket auth broker (~/.agents/mcpfs/broker.sock)
@@ -46,6 +46,90 @@ import { fetchBrokerHeaders } from "./headers-helper.js";
 const APP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const MAX_BUNDLED_TOOL_BYTES = 64 * 1024;
+// Mirrors apps/mcpfs/src/security.js (client bundle is standalone; keep in sync).
+const APEX_PLACEHOLDER_RE = /__apex__/gi;
+const APEX_PLACEHOLDER_TEST_RE = /__apex__/i;
+const APEX_URL_STRUCTURE_RE =
+  /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.__APEX__(?::\d{1,5})?(?:[/?#].*)?$/;
+const APEX_SENTINEL = ".apex-placeholder.invalid";
+
+// Port of src/security.js isPrivateOrDisallowedHost (client bundle is standalone).
+function isPrivateOrDisallowedHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    !h ||
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (h.includes(":") || !h.includes(".")) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const parts = ipv4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return true;
+    const [a, b] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  if (/^(0x[0-9a-f]+|[0-9]+)$/i.test(h)) return true;
+  return false;
+}
+
+function hasApexPlaceholderSignal(trimmed) {
+  if (APEX_PLACEHOLDER_TEST_RE.test(trimmed)) return true;
+  try {
+    return APEX_PLACEHOLDER_TEST_RE.test(new URL(trimmed).href);
+  } catch {
+    return false;
+  }
+}
+
+export function validateApexTemplateUrl(rawUrl) {
+  const trimmed = String(rawUrl || "").trim();
+  if (!hasApexPlaceholderSignal(trimmed)) {
+    let u;
+    try { u = new URL(trimmed); } catch {
+      throw new Error("Invalid upstream URL");
+    }
+    if (u.protocol !== "https:" || u.username || u.password) {
+      throw new Error("Upstream URL must use https:// without embedded credentials");
+    }
+    if (isPrivateOrDisallowedHost(u.hostname)) {
+      throw new Error("Disallowed private or non-public upstream host");
+    }
+    return { url: u.href, hasPlaceholder: false };
+  }
+  const matches = trimmed.match(APEX_PLACEHOLDER_RE) || [];
+  if (matches.length !== 1 || matches[0] !== "__APEX__" || !APEX_URL_STRUCTURE_RE.test(trimmed)) {
+    throw new Error("Invalid __APEX__ placeholder placement; must be https://<subdomain>.__APEX__/...");
+  }
+  let u;
+  try { u = new URL(trimmed.replace(".__APEX__", APEX_SENTINEL)); } catch {
+    throw new Error("Invalid upstream URL");
+  }
+  if (u.protocol !== "https:" || u.username || u.password || !u.hostname.endsWith(APEX_SENTINEL)) {
+    throw new Error("Upstream URL must use https:// without embedded credentials");
+  }
+  const labelPrefix = u.hostname.slice(0, -APEX_SENTINEL.length);
+  if (!labelPrefix || APEX_PLACEHOLDER_TEST_RE.test(labelPrefix) || APEX_PLACEHOLDER_TEST_RE.test(`${u.pathname}${u.search}${u.hash}`)) {
+    throw new Error("Invalid __APEX__ placeholder placement");
+  }
+  return { url: trimmed, hasPlaceholder: true };
+}
 
 const SECRET_SCAN_RULES = [
   { id: "private-key", regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/ },
@@ -181,13 +265,11 @@ export async function stageChildApp(repoDir) {
     }
 
     if (srv.mode === "remote-http") {
-      let u;
-      try { u = new URL(String(srv.url || "")); } catch {
-        throw new Error(`Invalid remote-http URL in server '${serverKey}'`);
+      let validated;
+      try { validated = validateApexTemplateUrl(srv.url); } catch (err) {
+        throw new Error(`remote-http server '${serverKey}' invalid URL: ${err.message}`);
       }
-      if (u.protocol !== "https:" || u.username || u.password) {
-        throw new Error(`remote-http server '${serverKey}' must use https:// without embedded credentials`);
-      }
+      const endpointUrl = validated.url;
       const declared = Array.isArray(srv.tools) ? srv.tools : [];
       for (const t of declared) {
         const name = String(t?.name || "").trim();
@@ -197,7 +279,7 @@ export async function stageChildApp(repoDir) {
         stagedTools.push({
           name,
           mode: "remote-http",
-          endpoint_url: u.href,
+          endpoint_url: endpointUrl,
           description: String(t?.description || ""),
           inputSchema: t?.inputSchema || { type: "object", properties: {} },
         });
@@ -309,6 +391,9 @@ async function cmdLogin(flags) {
   authUrl.searchParams.set("code_challenge", challenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
   authUrl.searchParams.set("machine_name", machineName);
+  if (flags["catalog-write"]) {
+    authUrl.searchParams.set("scope", "catalog:write");
+  }
 
   emitEvent("step", { step: "open_browser", authorizeUrl: authUrl.href });
   if (!flags["no-open"] && process.platform === "darwin") {
@@ -480,8 +565,6 @@ async function cmdSyncApp(flags) {
   const { gateway, headers } = await fetchBrokerHeaders({ forceRefresh: false });
   const origin = flags.gateway ? resolveGatewayOrigin(flags.gateway) : gateway;
   const syncHeaders = { "Content-Type": "application/json", ...headers };
-  const adminToken = String(process.env.MCPFS_ADMIN_TOKEN || "").trim();
-  if (adminToken) syncHeaders["X-MCPFS-Admin-Token"] = adminToken;
   const resp = await fetch(`${origin}/api/apps/sync`, {
     method: "POST",
     headers: syncHeaders,
@@ -491,7 +574,15 @@ async function cmdSyncApp(flags) {
   });
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(`Gateway /api/apps/sync failed (HTTP ${resp.status}): ${body?.error || "unknown"}`);
+    const errText = String(body?.error || "unknown");
+    if (resp.status === 403 && (/catalog:write|scope/i.test(errText))) {
+      throw new Error(
+        errText.includes("login --catalog-write")
+          ? errText
+          : `catalog:write scope required; run: bun ~/.agents/mcpfs/mcpfs-cli.js login --catalog-write`
+      );
+    }
+    throw new Error(`Gateway /api/apps/sync failed (HTTP ${resp.status}): ${errText}`);
   }
   emitEvent("done", { cmd: "sync-app", ok: true, ...body });
 }

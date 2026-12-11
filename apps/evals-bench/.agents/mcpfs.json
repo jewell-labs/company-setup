@@ -5,7 +5,7 @@
   "servers": {
     "bench-api": {
       "mode": "remote-http",
-      "url": "https://bench.example.com/mcp",
+      "url": "https://bench.__APEX__/mcp",
       "tools": [
         {
           "name": "get_routing_summary",
