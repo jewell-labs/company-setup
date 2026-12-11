@@ -13,7 +13,7 @@ x-omlx:
   mode: systemone
   endpoint: http://127.0.0.1:8000/v1/systemone
   model: OpenJev-Flash-9B-MLX-4bit
-  threshold: 0.3
+  threshold: 0.7
 x-checks:
   - id: no-python-files
     kind: no-matching-files

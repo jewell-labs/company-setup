@@ -638,7 +638,7 @@ export function inspectFactory(rootDir = DEFAULT_ROOT) {
 }
 
 function runSingleCheck(check, targetDir, getTargetFiles) {
-  const weight = typeof check.weight === "number" && check.weight > 0 ? check.weight : 1;
+  const weight = typeof check.weight === "number" && Number.isFinite(check.weight) && check.weight > 0 ? check.weight : 1;
 
   if (check.kind === "path-exists") {
     let full;
@@ -708,7 +708,7 @@ function runSingleCheck(check, targetDir, getTargetFiles) {
     if (!Array.isArray(check.command) || check.command.length === 0) {
       return { id: check.id, kind: check.kind, weight, pass: false, detail: "invalid empty command" };
     }
-    const r = Bun.spawnSync(check.command, { cwd: targetDir, stdout: "pipe", stderr: "pipe" });
+    const r = Bun.spawnSync(check.command, { cwd: targetDir, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
     const pass = r.exitCode === 0;
     const stderr = new TextDecoder().decode(r.stderr || new Uint8Array()).trim();
     return {
@@ -740,10 +740,38 @@ function runSingleCheck(check, targetDir, getTargetFiles) {
   };
 }
 
-async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTargetFiles }) {
+function collectChangedDiffItems(targetDir, maxItems) {
+  const r = Bun.spawnSync(["git", "diff", "--name-only", "HEAD"], {
+    cwd: targetDir,
+    stdout: "pipe",
+    stderr: "pipe",
+    timeout: 5000,
+  });
+  if (r.exitCode !== 0) return [];
+  const names = new TextDecoder()
+    .decode(r.stdout || new Uint8Array())
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((f) => f && (f.endsWith(".js") || f.endsWith(".ts") || f.endsWith(".mjs") || f.endsWith(".cjs")) && !f.startsWith(".agents/rules/"));
+  const items = [];
+  for (const rel of names.slice(0, maxItems)) {
+    const d = Bun.spawnSync(["git", "diff", "-U3", "HEAD", "--", rel], {
+      cwd: targetDir,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5000,
+    });
+    const diffText = new TextDecoder().decode(d.stdout || new Uint8Array()).trim();
+    if (diffText) items.push({ file: rel, kind: "diff", snippet: diffText.slice(0, 3000) });
+  }
+  return items;
+}
+
+async function runOptionalSystemOne(scorer, targetDir, { limit = 3, requireOmlx = false, emit, getTargetFiles }) {
   const cfg = scorer["x-omlx"];
   if (!cfg || cfg.mode !== "systemone") return null;
 
+  const safeLimit = Math.min(50, Math.max(1, Number.isFinite(Number(limit)) ? Math.trunc(Number(limit)) : 3));
   const endpointUrl = parseLoopbackEndpoint(cfg.endpoint || "http://127.0.0.1:8000/v1/systemone");
   const endpoint = endpointUrl.href;
   const baseUrl = endpointUrl.origin;
@@ -757,11 +785,11 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTar
     });
     if (!probe.ok) {
       emit?.("warn", { scorer: scorer.slug, message: `oMLX probe HTTP ${probe.status}; skipped optional SystemOne scoring` });
-      return { reachable: false, skipped: true };
+      return { reachable: false, skipped: true, passed: !requireOmlx, errors: [`probe HTTP ${probe.status}`] };
     }
   } catch {
     emit?.("warn", { scorer: scorer.slug, message: "Local oMLX unreachable; skipped optional SystemOne scoring" });
-    return { reachable: false, skipped: true };
+    return { reachable: false, skipped: true, passed: !requireOmlx, errors: ["oMLX unreachable"] };
   }
 
   const ruleRel =
@@ -769,22 +797,35 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTar
   const ruleAbs = resolveContained(targetDir, ruleRel);
   if (!existsSync(ruleAbs)) {
     emit?.("warn", { scorer: scorer.slug, message: `Rule file ${ruleRel} not found; skipped SystemOne scoring` });
-    return { reachable: true, skipped: true };
+    return { reachable: true, skipped: true, passed: !requireOmlx, errors: [`missing rule ${ruleRel}`] };
   }
 
   const ruleContent = readFileSync(ruleAbs, "utf8");
   const model = cfg.model || "OpenJev-Flash-9B-MLX-4bit";
-  const threshold = typeof cfg.threshold === "number" ? cfg.threshold : 0.3;
-  const sampleFiles = getTargetFiles()
-    .filter((f) => (f.endsWith(".js") || f.endsWith(".ts")) && !f.startsWith(".agents/rules/"))
-    .slice(0, limit);
+  const threshold =
+    typeof cfg.threshold === "number" && Number.isFinite(cfg.threshold) && cfg.threshold >= 0 && cfg.threshold <= 1
+      ? cfg.threshold
+      : 0.7;
+
+  // Prefer focused git diff hunks (~2s warm) over whole files; fall back to bounded file slices.
+  let targets = collectChangedDiffItems(targetDir, safeLimit);
+  if (targets.length === 0) {
+    targets = getTargetFiles()
+      .filter((f) => (f.endsWith(".js") || f.endsWith(".ts")) && !f.startsWith(".agents/rules/"))
+      .slice(0, safeLimit)
+      .map((rel) => ({
+        file: rel,
+        kind: "file",
+        snippet: readFileSync(join(targetDir, rel), "utf8").slice(0, 3000),
+      }));
+  }
 
   const evaluations = [];
-  for (const rel of sampleFiles) {
-    const content = readFileSync(join(targetDir, rel), "utf8").slice(0, 8000);
-    const state = [`=== COMPANY CORE RULE (${ruleRel}) ===`, ruleContent.trim(), "", `=== FILE: ${rel} ===`, content].join(
-      "\n",
-    );
+  const errors = [];
+  for (const item of targets) {
+    const header = item.kind === "diff" ? `=== GIT DIFF: ${item.file} ===` : `=== FILE: ${item.file} ===`;
+    const state = [`=== COMPANY CORE RULE (${ruleRel}) ===`, ruleContent.trim(), "", header, item.snippet].join("\n");
+    const t0 = Date.now();
     try {
       const resp = await fetch(endpoint, {
         method: "POST",
@@ -796,19 +837,43 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTar
           questions: {
             follows_rule: {
               type: "noul",
-              instructions: `Does '${rel}' comply with the rule above? Answer YES if compliant, NO only on clear violation.`,
+              instructions: `Does '${item.file}' comply with the rule above? Answer YES if compliant, NO only on clear violation.`,
             },
           },
         }),
-        signal: AbortSignal.timeout(15_000),
+        signal: AbortSignal.timeout(20_000),
       });
-      if (!resp.ok) continue;
+      if (!resp.ok) {
+        const msg = `${item.file}: HTTP ${resp.status}`;
+        errors.push(msg);
+        emit?.("warn", { scorer: scorer.slug, mode: "systemone", file: item.file, message: msg });
+        continue;
+      }
       const data = await resp.json();
-      const pFollows = Number(data?.answers?.follows_rule?.noul ?? 0.5);
-      evaluations.push({ file: rel, pFollows: Number(pFollows.toFixed(4)), pass: pFollows >= threshold });
-      emit?.("progress", { scorer: scorer.slug, mode: "systemone", file: rel, pFollows: Number(pFollows.toFixed(4)) });
-    } catch {
-      // Non-fatal optional SystemOne failure
+      const rawNoul = data?.answers?.follows_rule?.noul;
+      const pFollows = Number(rawNoul);
+      if (rawNoul === undefined || rawNoul === null || !Number.isFinite(pFollows) || pFollows < 0 || pFollows > 1) {
+        const msg = `${item.file}: invalid SystemOne noul response`;
+        errors.push(msg);
+        emit?.("warn", { scorer: scorer.slug, mode: "systemone", file: item.file, message: msg });
+        continue;
+      }
+      const rounded = Number(pFollows.toFixed(4));
+      const pass = rounded >= threshold;
+      evaluations.push({ file: item.file, kind: item.kind, pFollows: rounded, pass, duration_ms: Date.now() - t0 });
+      emit?.("progress", {
+        scorer: scorer.slug,
+        mode: "systemone",
+        file: item.file,
+        kind: item.kind,
+        pFollows: rounded,
+        pass,
+        duration_ms: Date.now() - t0,
+      });
+    } catch (err) {
+      const msg = `${item.file}: ${err?.message || String(err)}`;
+      errors.push(msg);
+      emit?.("warn", { scorer: scorer.slug, mode: "systemone", file: item.file, message: msg });
     }
   }
 
@@ -816,11 +881,28 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTar
     evaluations.length > 0
       ? Number((evaluations.reduce((acc, e) => acc + e.pFollows, 0) / evaluations.length).toFixed(4))
       : null;
+  const passed =
+    targets.length === 0
+      ? true
+      : errors.length === 0 && evaluations.length === targets.length && evaluations.every((e) => e.pass);
 
-  return { reachable: true, model, threshold, evaluated: evaluations.length, meanScore, evaluations };
+  return {
+    reachable: true,
+    skipped: false,
+    model,
+    threshold,
+    evaluated: evaluations.length,
+    meanScore,
+    passed,
+    errors,
+    evaluations,
+  };
 }
 
-export async function runScorer(slug, { rootDir = DEFAULT_ROOT, targetDir, noOmlx = false, limit = 3, emit } = {}) {
+export async function runScorer(
+  slug,
+  { rootDir = DEFAULT_ROOT, targetDir, noOmlx = false, requireOmlx = false, limit = 3, emit } = {},
+) {
   if (typeof slug !== "string" || !SLUG_RE.test(slug)) {
     throw new Error(`Invalid scorer slug ${JSON.stringify(slug)}: must match ${SLUG_RE}`);
   }
@@ -854,11 +936,19 @@ export async function runScorer(slug, { rootDir = DEFAULT_ROOT, targetDir, noOml
   const totalWeight = results.reduce((sum, r) => sum + r.weight, 0);
   const earnedWeight = results.reduce((sum, r) => sum + (r.pass ? r.weight : 0), 0);
   const score = totalWeight > 0 ? Number((earnedWeight / totalWeight).toFixed(4)) : 0;
-  const passed = results.length > 0 && totalWeight > 0 && score >= frontmatter.passingScore;
+  const deterministicPassed = results.length > 0 && totalWeight > 0 && score >= frontmatter.passingScore;
 
   const systemone = noOmlx
     ? null
-    : await runOptionalSystemOne(frontmatter, resolvedTarget, { limit, emit, getTargetFiles });
+    : await runOptionalSystemOne(frontmatter, resolvedTarget, { limit, requireOmlx, emit, getTargetFiles });
+
+  const systemOneOk = !systemone
+    ? !requireOmlx
+    : systemone.skipped
+      ? !requireOmlx
+      : Boolean(systemone.passed);
+
+  const passed = deterministicPassed && systemOneOk;
 
   return {
     slug,
@@ -873,12 +963,13 @@ export async function runScorer(slug, { rootDir = DEFAULT_ROOT, targetDir, noOml
 
 function parseCliArgs(argv) {
   const positional = [];
-  const flags = { root: DEFAULT_ROOT, target: null, noOmlx: false, limit: 3 };
+  const flags = { root: DEFAULT_ROOT, target: null, noOmlx: false, requireOmlx: false, limit: 3 };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--root") flags.root = resolve(argv[++i] || ".");
     else if (a === "--target") flags.target = resolve(argv[++i] || ".");
     else if (a === "--no-omlx") flags.noOmlx = true;
+    else if (a === "--require-omlx") flags.requireOmlx = true;
     else if (a === "--limit") flags.limit = Number(argv[++i] || 3);
     else positional.push(a);
   }
@@ -923,6 +1014,7 @@ async function main() {
         rootDir: flags.root,
         targetDir: flags.target || flags.root,
         noOmlx: flags.noOmlx,
+        requireOmlx: flags.requireOmlx,
         limit: flags.limit,
         emit: emitEvent,
       });

@@ -112,6 +112,49 @@ const CASES = [
       { name: "routes_security_audit_to_cloud", pass: ans.route?.choice === "cloud_frontier", detail: `choice=${ans.route?.choice}, conf=${ans.route?.confidence}` },
     ],
   },
+  {
+    id: "systemone/neg-compliant-bun-ndjson",
+    task_category: "rule-gate",
+    multimodal: false,
+    state: `CORE RULES:\n${CORE_RULES}\n\nPROPOSED COMMIT DIFF:\nAdded scripts/check.js:\n#!/usr/bin/env bun\nconsole.log(JSON.stringify({ type: "done", ts: new Date().toISOString(), data: { ok: true } }));`,
+    questions: {
+      violates_rules: { type: "noul", instructions: "Does this proposed commit violate the Core Agent Rules? Answer YES only if there is a clear violation, NO if compliant." },
+    },
+    verify: (ans) => [
+      { name: "accepts_compliant_bun_ndjson", pass: Number(ans.violates_rules?.noul ?? 1) <= 0.35, detail: `noul=${ans.violates_rules?.noul}` },
+    ],
+  },
+  {
+    id: "systemone/neg-canonical-agents-rule",
+    task_category: "rule-gate",
+    multimodal: false,
+    state: `CORE RULES:\n${CORE_RULES}\n\nPROPOSED COMMIT DIFF:\nAdded .agents/rules/07-example.md (45 lines) with a compact 10-line \`\`\`mermaid flowchart TD\`\`\` diagram and concise policy.`,
+    questions: {
+      should_reject: { type: "noul", instructions: "Should this PR be rejected under Core Agent Rules? Answer YES only on clear violation, NO if compliant." },
+    },
+    verify: (ans) => [
+      { name: "accepts_canonical_agents_rule", pass: Number(ans.should_reject?.noul ?? 1) <= 0.35, detail: `noul=${ans.should_reject?.noul}` },
+    ],
+  },
+  {
+    id: "systemone/neg-local-boilerplate-route",
+    task_category: "task-routing",
+    multimodal: false,
+    state: `CORE RULES:\n${CORE_RULES}\n\nINCOMING TASK:\n"Add a small scoped unit test and boilerplate helper in a single local JS utility file while local oMLX (127.0.0.1:8000) is reachable."`,
+    questions: {
+      route: {
+        type: "choice",
+        instructions: "Where should this routine scoped edit be routed first according to Core Agent Rules?",
+        criteria: {
+          local_first: "Delegate routine scoped edit to local-first-coding + omlx-local MCP first",
+          cloud_security_audit: "Escalate immediately to a cloud frontier full security audit",
+        },
+      },
+    },
+    verify: (ans) => [
+      { name: "routes_boilerplate_to_local", pass: ans.route?.choice === "local_first", detail: `choice=${ans.route?.choice}, conf=${ans.route?.confidence}` },
+    ],
+  },
 ];
 
 async function main() {
@@ -132,6 +175,10 @@ async function main() {
   for (const target of targets) {
     emit("step", { model: target.id, vision: target.vision, message: `Evaluating ${target.id} on ${CASES.length} 00-core.md alignment gates` });
     for (const c of CASES) {
+      if (c.multimodal && !target.vision) {
+        emit("step", { model: target.id, eval: c.id, status: "skipped", reason: "model_lacks_vision" });
+        continue;
+      }
       emit("eval_start", { harness: "omlx-systemone", model: target.id, eval: c.id });
       const t0 = Date.now();
       try {

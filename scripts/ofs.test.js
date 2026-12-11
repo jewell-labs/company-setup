@@ -243,4 +243,64 @@ describe("scripts/ofs.js CLI & OFS v0.1 invariants", () => {
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  test("SystemOne gating fails closed on low noul or malformed responses and passes on compliant noul", async () => {
+    let mockNoul = 0.15;
+    const server = Bun.serve({
+      port: 0,
+      hostname: "127.0.0.1",
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({ object: "list", data: [{ id: "OpenJev-Flash-9B-MLX-4bit" }] });
+        }
+        if (url.pathname === "/v1/systemone") {
+          if (mockNoul === "malformed") {
+            return Response.json({ answers: { follows_rule: { type: "noul" } } });
+          }
+          return Response.json({ answers: { follows_rule: { type: "noul", noul: mockNoul } } });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+
+    const tmp = makeTempFactory();
+    const target = mkdtempSync(join(tmpdir(), "ofs-s1-target-"));
+    try {
+      mkdirSync(join(target, ".agents", "rules"), { recursive: true });
+      writeFileSync(join(target, ".agents", "rules", "00-core.md"), "# Core Rules\n");
+      writeFileSync(join(target, "demo.js"), "console.log('hi');\n");
+
+      const scorerPath = join(tmp, "scorers", "core-rules", "scorer.md");
+      const mutated = readFileSync(scorerPath, "utf8").replace(
+        "endpoint: http://127.0.0.1:8000/v1/systemone",
+        `endpoint: http://127.0.0.1:${server.port}/v1/systemone`,
+      );
+      writeFileSync(scorerPath, mutated);
+
+      // 1. Violation (noul = 0.15 < 0.7) must fail overall scorer even when deterministic checks pass
+      mockNoul = 0.15;
+      const failRes = await runScorer("core-rules", { rootDir: tmp, targetDir: target, noOmlx: false, limit: 1 });
+      expect(failRes.score).toBe(1);
+      expect(failRes.systemone?.passed).toBe(false);
+      expect(failRes.passed).toBe(false);
+
+      // 2. Malformed missing noul must NOT default to 0.5 and must fail closed
+      mockNoul = "malformed";
+      const badRes = await runScorer("core-rules", { rootDir: tmp, targetDir: target, noOmlx: false, limit: 1 });
+      expect(badRes.systemone?.passed).toBe(false);
+      expect(badRes.systemone?.errors?.length).toBeGreaterThan(0);
+      expect(badRes.passed).toBe(false);
+
+      // 3. Compliant (noul = 0.92 >= 0.7) passes overall scorer
+      mockNoul = 0.92;
+      const okRes = await runScorer("core-rules", { rootDir: tmp, targetDir: target, noOmlx: false, limit: 1 });
+      expect(okRes.systemone?.passed).toBe(true);
+      expect(okRes.passed).toBe(true);
+    } finally {
+      server.stop(true);
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(target, { recursive: true, force: true });
+    }
+  });
 });

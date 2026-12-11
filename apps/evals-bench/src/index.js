@@ -24,7 +24,14 @@
 import { DurableObject } from "cloudflare:workers";
 import { EVALS_CATALOG, buildDashboardSpec } from "./catalog.js";
 import { handleMcpRequest, handlePlaygroundRun, handleSystemOneDecide } from "./handlers.js";
-import { aggregateModelStats, normalizeModel, recommendForCategory } from "./routing.js";
+import {
+  aggregateModelStats,
+  normalizeCategory,
+  normalizeModel,
+  parseNonNegFinite,
+  parseOptionalFinite,
+  recommendForCategory,
+} from "./routing.js";
 import {
   MAX_INGEST_BATCH,
   MAX_INGEST_BYTES,
@@ -52,13 +59,15 @@ function inferCategory(evalId) {
 
 function sanitizeRun(input) {
   const norm = normalizeModel(input.model, input.provider);
-  const ts = input.ts || new Date().toISOString();
-  const tsEpochMs = Number(input.ts_epoch_ms) || Date.parse(ts) || Date.now();
+  const nowMs = Date.now();
+  const ts = input.ts || new Date(nowMs).toISOString();
+  const rawEpoch = Number(input.ts_epoch_ms);
+  const parsedEpoch = Number.isFinite(rawEpoch) && rawEpoch > 0 ? rawEpoch : Date.parse(ts);
+  const tsEpochMs = Number.isFinite(parsedEpoch) && parsedEpoch > 0 ? Math.min(nowMs, Math.round(parsedEpoch)) : nowMs;
   const checks = Array.isArray(input.checks) ? input.checks : [];
-  const checksTotal = Number.isFinite(input.checks_total) ? input.checks_total : checks.length;
-  const checksPassed = Number.isFinite(input.checks_passed)
-    ? input.checks_passed
-    : checks.filter((c) => c && c.pass).length;
+  const checksTotal = parseNonNegFinite(input.checks_total, { round: true }) ?? checks.length;
+  const checksPassed =
+    parseNonNegFinite(input.checks_passed, { round: true }) ?? checks.filter((c) => c && c.pass).length;
 
   return {
     run_id: String(input.run_id || crypto.randomUUID()),
@@ -72,18 +81,18 @@ function sanitizeRun(input) {
     harness: String(input.harness || "unknown"),
     model: norm.model,
     provider: norm.provider,
-    task_category: String(input.task_category || inferCategory(input.eval_id || input.eval || "")),
+    task_category: normalizeCategory(input.task_category || inferCategory(input.eval_id || input.eval || "")),
     passed: input.passed ? 1 : 0,
-    checks_passed: checksPassed,
+    checks_passed: Math.min(checksPassed, checksTotal),
     checks_total: checksTotal,
-    duration_ms: Number.isFinite(Number(input.duration_ms)) ? Math.round(Number(input.duration_ms)) : null,
-    ttft_ms: Number.isFinite(Number(input.ttft_ms)) ? Number(input.ttft_ms) : null,
-    tps: Number.isFinite(Number(input.tps)) ? Number(input.tps) : null,
-    prefill_tps: Number.isFinite(Number(input.prefill_tps)) ? Number(input.prefill_tps) : null,
-    prompt_tokens: Number.isFinite(Number(input.prompt_tokens)) ? Math.round(Number(input.prompt_tokens)) : null,
-    completion_tokens: Number.isFinite(Number(input.completion_tokens)) ? Math.round(Number(input.completion_tokens)) : null,
-    cached_tokens: Number.isFinite(Number(input.cached_tokens)) ? Math.round(Number(input.cached_tokens)) : null,
-    context_bytes: Number.isFinite(Number(input.context_bytes)) ? Math.round(Number(input.context_bytes)) : null,
+    duration_ms: parseNonNegFinite(input.duration_ms, { round: true }),
+    ttft_ms: parseNonNegFinite(input.ttft_ms),
+    tps: parseNonNegFinite(input.tps),
+    prefill_tps: parseNonNegFinite(input.prefill_tps),
+    prompt_tokens: parseNonNegFinite(input.prompt_tokens, { round: true }),
+    completion_tokens: parseNonNegFinite(input.completion_tokens, { round: true }),
+    cached_tokens: parseNonNegFinite(input.cached_tokens, { round: true }),
+    context_bytes: parseNonNegFinite(input.context_bytes, { round: true }),
     checks_json: JSON.stringify(checks),
     metadata_json: JSON.stringify(input.metadata || {}),
   };
@@ -154,7 +163,7 @@ export class EvalsHub extends DurableObject {
   getDashboardSpec() {
     const recentRows = this.sql.exec("SELECT * FROM eval_runs ORDER BY ts_epoch_ms DESC LIMIT 50").toArray();
     const allRows = this.sql.exec(
-      "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs ORDER BY ts_epoch_ms DESC LIMIT 2000"
+      "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE source != 'playground' ORDER BY ts_epoch_ms DESC LIMIT 2000"
     ).toArray();
     const countRow = this.sql.exec("SELECT COUNT(*) as total FROM eval_runs").one();
 
@@ -211,9 +220,9 @@ export class EvalsHub extends DurableObject {
     }
 
     if (pathname === "/api/runs" && request.method === "GET") {
-      const rawLimit = Number(url.searchParams.get("limit"));
-      const limit = Number.isFinite(rawLimit) ? Math.min(200, Math.max(1, Math.trunc(rawLimit))) : 50;
-      const cat = url.searchParams.get("task_category");
+      const limit = parseOptionalFinite(url.searchParams.get("limit"), 50, { min: 1, max: 200, trunc: true });
+      const rawCat = url.searchParams.get("task_category");
+      const cat = rawCat ? normalizeCategory(rawCat) : null;
       const model = url.searchParams.get("model");
 
       let sql = "SELECT * FROM eval_runs WHERE 1=1";
@@ -268,26 +277,31 @@ export class EvalsHub extends DurableObject {
     }
 
     if (pathname === "/api/recommend" && request.method === "GET") {
-      const taskCategory = url.searchParams.get("task_category") || "scoped-edit";
-      const rawMinSamples = Number(url.searchParams.get("min_samples"));
-      const rawMinPassRate = Number(url.searchParams.get("min_pass_rate"));
-      const minSamples = Number.isFinite(rawMinSamples) ? Math.min(1000, Math.max(1, Math.trunc(rawMinSamples))) : 3;
-      const minPassRate = Number.isFinite(rawMinPassRate) ? Math.min(1, Math.max(0, rawMinPassRate)) : 0.85;
+      const taskCategory = normalizeCategory(url.searchParams.get("task_category") || "scoped-edit");
+      const minSamples = parseOptionalFinite(url.searchParams.get("min_samples"), 3, { min: 1, max: 1000, trunc: true });
+      const minPassRate = parseOptionalFinite(url.searchParams.get("min_pass_rate"), 0.85, { min: 0, max: 1 });
+      const minWilsonLb = parseOptionalFinite(url.searchParams.get("min_wilson_lb"), 0.6, { min: 0, max: 1 });
+      const maxLatencyMs = parseOptionalFinite(url.searchParams.get("max_latency_ms"), 120_000, { min: 100, max: 3_600_000 });
       const rows = this.sql.exec(
-        "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE task_category = ? ORDER BY ts_epoch_ms DESC LIMIT 500",
+        "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE task_category = ? AND source != 'playground' ORDER BY ts_epoch_ms DESC LIMIT 500",
         taskCategory
       ).toArray();
       const stats = aggregateModelStats(rows);
-      return json(recommendForCategory(taskCategory, stats, { minSamples, minPassRate }), 200, cors);
+      return json(
+        recommendForCategory(taskCategory, stats, { minSamples, minPassRate, minWilsonLb, maxLatencyMs }),
+        200,
+        cors
+      );
     }
 
     if (pathname === "/internal/routing-summary" && request.method === "GET") {
-      const category = (url.searchParams.get("category") || "").trim();
-      const countRow = this.sql.exec("SELECT COUNT(*) as total FROM eval_runs").one();
+      const rawCategory = (url.searchParams.get("category") || "").trim();
+      const category = rawCategory ? normalizeCategory(rawCategory) : "";
+      const countRow = this.sql.exec("SELECT COUNT(*) as total FROM eval_runs WHERE source != 'playground'").one();
       const totalRuns = Number(countRow?.total || 0);
       if (category) {
         const rows = this.sql.exec(
-          "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE task_category = ? ORDER BY ts_epoch_ms DESC LIMIT 500",
+          "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE task_category = ? AND source != 'playground' ORDER BY ts_epoch_ms DESC LIMIT 500",
           category
         ).toArray();
         const stats = aggregateModelStats(rows);
@@ -298,7 +312,7 @@ export class EvalsHub extends DurableObject {
         }, 200, cors);
       }
       const allRows = this.sql.exec(
-        "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs ORDER BY ts_epoch_ms DESC LIMIT 2000"
+        "SELECT task_category, model, provider, passed, checks_passed, checks_total, duration_ms, ttft_ms, tps, ts_epoch_ms FROM eval_runs WHERE source != 'playground' ORDER BY ts_epoch_ms DESC LIMIT 2000"
       ).toArray();
       const aggregatedStats = aggregateModelStats(allRows);
       const categories = [...new Set(aggregatedStats.map((s) => s.task_category))].sort();
