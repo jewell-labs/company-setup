@@ -23,7 +23,7 @@
       "regex": "sem\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "Ataraxy-Labs/sem", "strip_prefix": "v" },
-      "update_cmd": "brew list sem-cli >/dev/null 2>&1 && brew upgrade sem-cli || brew install sem-cli",
+      "update_cmd": "brew list sem-cli >/dev/null 2>&1 && brew upgrade --yes sem-cli || brew install --yes sem-cli",
       "upgrade_hint": "brew upgrade sem-cli || brew install sem-cli"
     },
     "grok": {
@@ -42,7 +42,7 @@
       "regex": "([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "oven-sh/bun", "strip_prefix": "bun-v" },
-      "update_cmd": "brew upgrade oven-sh/tap/bun || bun upgrade",
+      "update_cmd": "brew upgrade --yes oven-sh/tap/bun || bun upgrade",
       "upgrade_hint": "brew upgrade oven-sh/tap/bun || bun upgrade"
     },
     "cloudflared": {
@@ -51,7 +51,7 @@
       "regex": "version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "cloudflare/cloudflared", "strip_prefix": "" },
-      "update_cmd": "brew upgrade cloudflared",
+      "update_cmd": "brew upgrade --yes cloudflared",
       "upgrade_hint": "brew upgrade cloudflared"
     },
     "portless": {
@@ -74,13 +74,13 @@
       "upgrade_hint": "Update oMLX venv in ~/.omlx to __PINNED__"
     },
     "node": {
-      "pinned": "26.14.0",
+      "pinned": "26.15.0",
       "command": ["node", "--version"],
       "regex": "v?([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "nodejs/node", "strip_prefix": "v" },
-      "update_cmd": "brew upgrade node",
-      "upgrade_hint": "brew upgrade node"
+      "update_cmd": "brew upgrade --yes node",
+      "upgrade_hint": "brew upgrade --yes node"
     },
     "agent-browser": {
       "pinned": "0.45.0",
@@ -88,7 +88,7 @@
       "regex": "agent-browser\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
       "required_on": ["host", "client"],
       "upstream": { "type": "github_release", "repo": "vercel-labs/agent-browser", "strip_prefix": "v" },
-      "update_cmd": "brew list agent-browser >/dev/null 2>&1 && brew upgrade agent-browser || brew install agent-browser",
+      "update_cmd": "brew list agent-browser >/dev/null 2>&1 && brew upgrade --yes agent-browser || brew install --yes agent-browser",
       "upgrade_hint": "brew upgrade agent-browser || brew install agent-browser"
     },
     "appium": {
