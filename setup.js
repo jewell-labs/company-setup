@@ -178,7 +178,9 @@ Key options (override config.toml):
   --no-forward-omlx         --bidirectional           --local-host <name>
   --local-user <user>       --peer <host[:user]>      --role <host|client>
   --with-sudo               --skip-ssh-test           --non-interactive
-  --tunnel-protocol <http2|quic|auto>                 --ssh-alias <host>`);
+  --tunnel-protocol <http2|quic|auto>                 --ssh-alias <host>
+  --lan-host <host-or-ip>   --no-lan-fallback         --tmux-session <name>
+  --no-shell-alias`);
 }
 
 function printConfigGuide(schema) {

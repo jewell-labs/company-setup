@@ -180,7 +180,8 @@ export async function verifyHost(cfg) {
   }
 
   const tmuxConf = join(home, ".tmux.conf");
-  if (existsSync(tmuxConf) && readFileSync(tmuxConf, "utf8").includes("# >>> company-setup:tmux >>>")) {
+  const tmuxText = existsSync(tmuxConf) ? readFileSync(tmuxConf, "utf8") : "";
+  if (tmuxText.includes("# >>> company-setup:tmux >>>") && tmuxText.includes("# <<< company-setup:tmux <<<")) {
     checkPass(`${tmuxConf} configured for persistent tmux SSH sessions`);
   } else {
     checkFail(`${tmuxConf} missing managed company-setup:tmux block (re-run host setup)`);
@@ -528,6 +529,7 @@ export async function runHostSetup(cfg) {
     validateSlug("peer host", pHost);
     validateSlug("peer user", pUser);
     configureSshClientPeer(pHost, apex, pUser, team, false, cfg.omlxPort, cfg.controlPersist, {
+      home,
       serverAliveInterval: cfg.serverAliveInterval,
       serverAliveCountMax: cfg.serverAliveCountMax,
       lanFallback: cfg.lanFallback,
