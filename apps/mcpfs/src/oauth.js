@@ -249,6 +249,7 @@ export async function handleOAuthAuthorize(request, env, stub, requestId) {
       return oauthError(requestId, "invalid_request", "PKCE S256 code_challenge is required");
     }
 
+    const redirectOrigin = new URL(redirectUri).origin;
     const csrfToken = await stub.createConsentCsrf(auth.email);
     const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Authorize Machine — mcpfs</title>
@@ -277,7 +278,7 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",
         "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'",
+        "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self' ${redirectOrigin}`,
         "X-Request-Id": requestId,
       },
     });

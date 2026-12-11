@@ -246,6 +246,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}`;
     const getResp = await fetch(authUrl, { headers: { "X-Dev-Auth-Email": "alice@acme.example" } });
     expect(getResp.status).toBe(200);
+    expect(getResp.headers.get("content-security-policy")).toContain("form-action 'self' http://127.0.0.1:43210");
     const html = await getResp.text();
     const csrfMatch = html.match(/name="csrf_token" value="([^"]+)"/);
     expect(csrfMatch).not.toBeNull();
