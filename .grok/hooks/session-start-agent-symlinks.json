@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/bun __HOME__/.agents/sync-symlinks.js --hook",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

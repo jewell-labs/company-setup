@@ -1,23 +1,23 @@
 [meta]
 schema_version = "1.0"
-repo = "jewell-labs/company-setup"
+repo = "your-org/company-setup"
 ref = "main"
-description = "Single source of truth for jewell-labs/company-setup. All variables use structured tables (value, description, options, recommended) with zero comments. Put machine-specific secrets or private IDs in gitignored config.local.toml or pass CLI flags."
+description = "Single source of truth for company-setup. All variables use structured tables (value, description, options, recommended) with zero comments. Put company-specific values, secrets, or private IDs in gitignored config.local.toml or pass CLI flags."
 
 [company.slug]
-value = "jewell-labs"
+value = "acme"
 description = "Short DNS-safe company identifier used in LaunchDaemon labels (com.<slug>.*), macOS Keychain service names (<slug>-cf-admin), and ~/.config/<slug>/ paths."
-options = ["Lowercase alphanumeric slug with hyphens (e.g. 'acme', 'jewell-labs')"]
+options = ["Lowercase alphanumeric slug with hyphens (e.g. 'acme', 'my-company')"]
 recommended = "Match your GitHub organization and Cloudflare Zero Trust team slug so every label, Keychain entry, and path aligns."
 
 [company.apex]
-value = "jewell-labs.com"
+value = "acme.example"
 description = "Root Cloudflare DNS zone domain that hosts SSH and oMLX subdomains."
-options = ["Valid apex domain managed in Cloudflare DNS (e.g. 'acme.com')"]
+options = ["Valid apex domain managed in Cloudflare DNS (e.g. 'acme.example')"]
 recommended = "Use a dedicated domain on Cloudflare DNS with Proxied (orange-cloud) CNAME records pointing to your Cloudflare Tunnel."
 
 [company.team]
-value = "jewell-labs"
+value = "acme"
 description = "Cloudflare Zero Trust team subdomain (<team>.cloudflareaccess.com) used for Access SSO login and logout helpers."
 options = ["Your Cloudflare Zero Trust team name from Zero Trust -> Settings -> Custom Pages"]
 recommended = "Keep identical to company.slug unless your Cloudflare Zero Trust team slug differs."
@@ -35,7 +35,7 @@ options = ["Array of email strings (e.g. ['alice@acme.com']), or empty to prompt
 recommended = "List exact owner/admin emails in config.local.toml or pass --emails at setup time; avoid committing personal emails to public repos."
 
 [company.allowed_email_domain]
-value = "jewell-labs.com"
+value = "acme.example"
 description = "Email domain allowed by Cloudflare Access policies in addition to explicit allowed_emails."
 options = ["Valid email domain string (defaults to company.apex)"]
 recommended = "Set to your company Google Workspace / IdP domain so any team member on that domain inherits access automatically."
@@ -118,6 +118,18 @@ description = "Add LocalForward 127.0.0.1:<port> 127.0.0.1:<port> and ControlMas
 options = [true, false]
 recommended = "Keep true on laptops connecting to the oMLX host so Grok Build reaches oMLX over the exact same Cloudflare Access SSH cert. Disable (--no-forward-omlx) when the host itself connects outbound to a laptop peer."
 
+[evals.enabled]
+value = false
+description = "When true (or --enable-evals), provision and deploy the Cloudflare Workers + D1 + vercel-labs/json-render evals dashboard, streaming ingest API, runtime model router, and live playground."
+options = [false, true]
+recommended = "Enable via --enable-evals or `bun setup.js evals` to collect eval telemetry across all company repos at https://<evals.subdomain>.<company.apex>."
+
+[evals.subdomain]
+value = "bench"
+description = "Subdomain on company.apex that hosts the Cloudflare Workers + D1 evals dashboard and streaming API (e.g. bench.<apex>)."
+options = ["Lowercase DNS label (default: 'bench')"]
+recommended = "Keep 'bench' so every repo and agent streams evals and queries runtime model recommendations at https://bench.<apex>."
+
 [client.target_host]
 value = "studio"
 description = "Default target host short name configured by `client` mode in ~/.ssh/config."
@@ -168,7 +180,7 @@ recommended = "List laptop peers here (or pass --peer mbp:mbp) so your studio ho
 
 [grok.install_deterministic_config]
 value = true
-description = "Install repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.js, hooks, statusline, versions.json, and ~/.grok/skills/local-first-coding/SKILL.md during host, client, and grok modes."
+description = "Install canonical ~/.agents/ (AGENTS.md, skills, agents, sync-symlinks.js) with runtime symlinks into .grok/.claude/.pi/.cursor, plus repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.js, hooks, statusline, and versions.json during host, client, and grok modes."
 options = [true, false]
 recommended = "Keep true so Grok Build behaves identically across personal and company accounts on every Mac."
 

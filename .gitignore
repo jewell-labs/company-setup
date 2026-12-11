@@ -35,7 +35,7 @@ tunnel.log
 .omlx/models/
 .omlx/api-key
 
-# .grok runtime state & credentials (only deterministic config/mcp/skills are committed)
+# .grok runtime state & credentials (only deterministic config/mcp/hooks/statusline are committed)
 .grok/auth.json
 .grok/auth-*.json
 .grok/mcp_credentials.json
@@ -49,3 +49,18 @@ tunnel.log
 .grok/memtrace/
 .grok/memory-v2/
 .grok/*.lock
+
+# Runtime-symlinked agent harness files & directories (canonical source lives in .agents/)
+.grok/skills/
+.grok/agents/
+.grok/rules/
+.grok/AGENTS.md
+.claude/
+.pi/
+.cursor/
+.codex/
+
+# Wrangler & JS build artifacts
+.wrangler/
+**/wrangler.deploy.jsonc
+node_modules/

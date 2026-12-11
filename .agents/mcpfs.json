@@ -1,0 +1,29 @@
+{
+  "$schema_version": "1.0",
+  "hierarchy": "company-global",
+  "description": "Canonical hierarchical openai/mcpfs server manifest. App repositories extend this by placing app-scoped servers in <repo>/.agents/mcpfs.json.",
+  "mount": {
+    "linux_fuse_bin": "mcpfs-fusefs",
+    "linux_virtiofs_bin": "mcpfs-virtiofs",
+    "default_mountpoint": "/mnt/mcp",
+    "read_only": true,
+    "catalog_budget_mib": 64
+  },
+  "servers": {
+    "omlx-local": {
+      "scope": "global",
+      "transport": "stdio",
+      "uri": "stdio://",
+      "command": ["/opt/homebrew/bin/bun", "__HOME__/.grok/mcp/omlx-local-mcp.js"],
+      "http_endpoint": "https://omlx.<company.apex>/mcp",
+      "description": "Local oMLX models, multimodal SystemOne decisions, and Cloudflare eval model routing."
+    },
+    "sem": {
+      "scope": "global",
+      "transport": "stdio",
+      "uri": "stdio://",
+      "command": ["sem", "mcp"],
+      "description": "Ataraxy-Labs/sem semantic Git diff, caller graph, impact analysis, and review certificates."
+    }
+  }
+}
