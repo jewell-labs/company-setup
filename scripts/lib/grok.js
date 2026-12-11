@@ -171,13 +171,13 @@ export async function installGrokConfig(targetHome, cfg) {
     [".agents/agents/local-coder.md", join(agentsRoot, "agents", "local-coder.md"), 0o644, false],
     [".agents/sync-symlinks.js", join(agentsRoot, "sync-symlinks.js"), 0o755, false],
     ["versions.json", join(grokDir, "versions.json"), 0o644, false],
-    [".grok/hooks/session-start-agent-symlinks.json", join(hooksDir, "session-start-agent-symlinks.json"), 0o644, true],
+    [".grok/hooks/session-start-agent-symlinks.json", join(hooksDir, "session-start-agent-symlinks.json"), 0o644, false],
     [".grok/hooks/check-versions.js", join(hooksDir, "check-versions.js"), 0o755, false],
-    [".grok/hooks/session-start-versions.json", join(hooksDir, "session-start-versions.json"), 0o644, true],
+    [".grok/hooks/session-start-versions.json", join(hooksDir, "session-start-versions.json"), 0o644, false],
     [".grok/hooks/repo-context.js", join(hooksDir, "repo-context.js"), 0o755, false],
-    [".grok/hooks/session-start-repo-context.json", join(hooksDir, "session-start-repo-context.json"), 0o644, true],
+    [".grok/hooks/session-start-repo-context.json", join(hooksDir, "session-start-repo-context.json"), 0o644, false],
     [".grok/hooks/check-company-setup.js", join(hooksDir, "check-company-setup.js"), 0o755, false],
-    [".grok/hooks/session-start-company-setup.json", join(hooksDir, "session-start-company-setup.json"), 0o644, true],
+    [".grok/hooks/session-start-company-setup.json", join(hooksDir, "session-start-company-setup.json"), 0o644, false],
     [".grok/statusline.sh", join(grokDir, "statusline.sh"), 0o755, false],
     [".grok/hooks/statusline-state.sh", join(hooksDir, "statusline-state.sh"), 0o755, false],
     [".grok/hooks/statusline-state.json", join(hooksDir, "statusline-state.json"), 0o644, false],
@@ -255,7 +255,16 @@ export async function installGrokConfig(targetHome, cfg) {
   say("Installed canonical ~/.agents/ + runtime symlinks (.grok, .claude, .pi, .cursor), deterministic ~/.grok/config.toml, omlx-local MCP, versions.json, SessionStart hooks, and custom statusline.");
 }
 
-function verifyHookScriptAndDef(scriptPath, defPath, expectedCmdSubstr, env = {}) {
+function hookDefMatchesPath(defPath, targetHome, relScriptPath) {
+  if (!existsSync(defPath)) return false;
+  const raw = readFileSync(defPath, "utf8");
+  return (
+    !raw.includes("__HOME__") &&
+    (raw.includes(`$HOME/${relScriptPath}`) || raw.includes(`${targetHome}/${relScriptPath}`))
+  );
+}
+
+function verifyHookScriptAndDef(scriptPath, defPath, targetHome, relScriptPath, env = {}) {
   if (existsSync(scriptPath) && (statSync(scriptPath).mode & 0o111) !== 0) {
     const r = sh([process.execPath, scriptPath], { env });
     let ok = false;
@@ -266,7 +275,7 @@ function verifyHookScriptAndDef(scriptPath, defPath, expectedCmdSubstr, env = {}
     checkFail(`${scriptPath} missing or not executable`);
   }
 
-  if (existsSync(defPath) && readFileSync(defPath, "utf8").includes(expectedCmdSubstr)) {
+  if (hookDefMatchesPath(defPath, targetHome, relScriptPath)) {
     checkPass(`${defPath} configured for SessionStart`);
   } else {
     checkFail(`${defPath} missing or unrendered`);
@@ -343,7 +352,8 @@ export function verifyGrokConfig(targetHome, omlxPort) {
   verifyHookScriptAndDef(
     join(grokDir, "hooks", "check-versions.js"),
     join(grokDir, "hooks", "session-start-versions.json"),
-    `${targetHome}/.grok/hooks/check-versions.js`,
+    targetHome,
+    ".grok/hooks/check-versions.js",
     { SKIP_UPSTREAM_CHECK: "1" }
   );
 
@@ -363,7 +373,7 @@ export function verifyGrokConfig(targetHome, omlxPort) {
   } else {
     checkFail(`${repoHookScriptPath} missing or not executable`);
   }
-  if (existsSync(repoHookDefPath) && readFileSync(repoHookDefPath, "utf8").includes(`${targetHome}/.grok/hooks/repo-context.js`)) {
+  if (hookDefMatchesPath(repoHookDefPath, targetHome, ".grok/hooks/repo-context.js")) {
     checkPass(`${repoHookDefPath} configured for SessionStart`);
   } else {
     checkFail(`${repoHookDefPath} missing or unrendered`);
@@ -455,7 +465,7 @@ export function verifyGrokConfig(targetHome, omlxPort) {
   } else {
     checkFail(`${syncSymlinksPath} missing or not executable`);
   }
-  if (existsSync(symlinkHookDefPath) && readFileSync(symlinkHookDefPath, "utf8").includes(`${targetHome}/.agents/sync-symlinks.js`)) {
+  if (hookDefMatchesPath(symlinkHookDefPath, targetHome, ".agents/sync-symlinks.js")) {
     checkPass(`${symlinkHookDefPath} configured for SessionStart`);
   } else {
     checkFail(`${symlinkHookDefPath} missing or unrendered`);
@@ -515,7 +525,8 @@ export function verifyGrokConfig(targetHome, omlxPort) {
   verifyHookScriptAndDef(
     join(grokDir, "hooks", "check-company-setup.js"),
     join(grokDir, "hooks", "session-start-company-setup.json"),
-    `${targetHome}/.grok/hooks/check-company-setup.js`,
+    targetHome,
+    ".grok/hooks/check-company-setup.js",
     { SKIP_REMOTE_CHECK: "1" }
   );
 }

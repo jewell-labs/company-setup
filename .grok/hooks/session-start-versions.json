@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/bun __HOME__/.grok/hooks/check-versions.js"
+            "command": "/opt/homebrew/bin/bun \"$HOME/.grok/hooks/check-versions.js\""
           }
         ]
       }
