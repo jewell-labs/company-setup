@@ -192,7 +192,7 @@ export function ensureBrewPkg(bin, formula) {
   const brew = Bun.which("brew") || (existsSync("/opt/homebrew/bin/brew") ? "/opt/homebrew/bin/brew" : "");
   if (!brew) die(`Required tool '${bin}' missing and Homebrew is not installed.`);
   say(`Installing ${formula} via Homebrew...`);
-  const r = sh([brew, "install", formula], { inherit: true });
+  const r = sh([brew, "install", "--yes", formula], { inherit: true });
   if (!r.ok) die(`Failed to install ${formula} via Homebrew.`);
 }
 
