@@ -15,13 +15,15 @@
  *   bun scripts/ofs.js run-scorer <slug> [--target <path>] [--root <dir>] [--no-omlx] [--limit <n>]
  */
 
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
-import { dirname, extname, join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 
 const SCRIPT_DIR = dirname(Bun.fileURLToPath(import.meta.url));
 export const DEFAULT_ROOT = resolve(SCRIPT_DIR, "..");
 
 const ALLOWED_WORKER_ROLES = new Set(["foreman", "implement", "review", "custom"]);
+const SLUG_RE = /^[a-z0-9][a-z0-9-]*$/;
+const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const FORBIDDEN_SECRET_KEYS = new Set([
   "value",
   "secret",
@@ -69,6 +71,86 @@ export function parseFrontmatter(markdown, sourceLabel = "markdown") {
     frontmatter,
     body: markdown.slice(match[0].length).trim(),
   };
+}
+
+export function parseLoopbackEndpoint(rawEndpoint) {
+  let parsed;
+  try {
+    parsed = new URL(String(rawEndpoint));
+  } catch {
+    throw new Error(`Invalid x-omlx.endpoint URL: ${JSON.stringify(rawEndpoint)}`);
+  }
+  if (parsed.protocol !== "http:" || !LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+    throw new Error(
+      `x-omlx.endpoint must use http:// on a loopback host (127.0.0.1, localhost, ::1); got ${JSON.stringify(rawEndpoint)}`,
+    );
+  }
+  return parsed;
+}
+
+export function resolveContained(baseDir, relPath) {
+  if (typeof relPath !== "string" || !relPath.trim() || relPath.includes("\0")) {
+    throw new Error(`Invalid relative path: ${JSON.stringify(relPath)}`);
+  }
+  if (isAbsolute(relPath)) {
+    throw new Error(`Path must be relative (got absolute path ${JSON.stringify(relPath)})`);
+  }
+
+  const resolvedBase = resolve(baseDir);
+  const candidate = resolve(resolvedBase, relPath);
+  const lexicalRel = relative(resolvedBase, candidate);
+  if (lexicalRel.startsWith("..") || isAbsolute(lexicalRel)) {
+    throw new Error(`Path escapes base directory: ${JSON.stringify(relPath)}`);
+  }
+
+  const realBase = existsSync(resolvedBase) ? realpathSync(resolvedBase) : resolvedBase;
+
+  let stat = null;
+  try {
+    stat = lstatSync(candidate);
+  } catch {
+    stat = null;
+  }
+
+  if (stat) {
+    let realTarget;
+    try {
+      realTarget = realpathSync(candidate);
+    } catch {
+      throw new Error(`Path cannot be resolved safely (broken symlink): ${JSON.stringify(relPath)}`);
+    }
+    const realRel = relative(realBase, realTarget);
+    if (realRel.startsWith("..") || isAbsolute(realRel)) {
+      throw new Error(`Path escapes base directory via symlink: ${JSON.stringify(relPath)}`);
+    }
+    return realTarget;
+  }
+
+  let ancestor = dirname(candidate);
+  while (ancestor !== resolvedBase && ancestor !== dirname(ancestor)) {
+    let ancStat = null;
+    try {
+      ancStat = lstatSync(ancestor);
+    } catch {
+      ancStat = null;
+    }
+    if (ancStat) {
+      let realAncestor;
+      try {
+        realAncestor = realpathSync(ancestor);
+      } catch {
+        throw new Error(`Path ancestor cannot be resolved safely: ${JSON.stringify(relPath)}`);
+      }
+      const ancRel = relative(realBase, realAncestor);
+      if (ancRel.startsWith("..") || isAbsolute(ancRel)) {
+        throw new Error(`Path ancestor escapes base directory via symlink: ${JSON.stringify(relPath)}`);
+      }
+      break;
+    }
+    ancestor = dirname(ancestor);
+  }
+
+  return candidate;
 }
 
 function isValidScore(val) {
@@ -164,10 +246,22 @@ function scanObjectForSecretKeys(obj, pathPrefix, findings) {
 
 export function scanPathsForInlineSecrets(rootDir, relPaths) {
   const findings = [];
+  const resolvedRoot = resolve(rootDir);
+  const realRoot = existsSync(resolvedRoot) ? realpathSync(resolvedRoot) : resolvedRoot;
+
   for (const rel of relPaths) {
-    const files = walkFiles(rootDir, rel);
+    let absPath;
+    try {
+      absPath = resolveContained(resolvedRoot, rel);
+    } catch (err) {
+      findings.push(err.message);
+      continue;
+    }
+    if (!existsSync(absPath)) continue;
+    const relFromRoot = relative(realRoot, absPath);
+    const files = walkFiles(realRoot, relFromRoot);
     for (const file of files) {
-      const abs = join(rootDir, file);
+      const abs = join(realRoot, file);
       let text = "";
       try {
         text = readFileSync(abs, "utf8");
@@ -180,316 +274,297 @@ export function scanPathsForInlineSecrets(rootDir, relPaths) {
           findings.push(`${file}: matched forbidden inline secret pattern (${pat.id})`);
         }
       }
-      if (file === "factory.yaml") {
-        try {
-          const parsed = parseYaml(text, file);
-          if (Array.isArray(parsed?.secrets)) {
-            scanObjectForSecretKeys(parsed.secrets, "factory.yaml:secrets", findings);
-          }
-          if (parsed?.mcpServers && typeof parsed.mcpServers === "object") {
-            scanObjectForSecretKeys(parsed.mcpServers, "factory.yaml:mcpServers", findings);
-          }
-        } catch {
-          // Parse errors are reported by the main validator.
-        }
-      }
     }
   }
   return findings;
 }
 
-export function validateFactory(rootDir = DEFAULT_ROOT) {
-  const errors = [];
-  const warnings = [];
-  const workers = [];
-  const stages = [];
-  const scorers = [];
-  const benchmarks = [];
+function loadManifest(filePath, relLabel, format, errors) {
+  if (!existsSync(filePath)) {
+    errors.push(`Missing ${relLabel}`);
+    return null;
+  }
+  try {
+    const raw = readFileSync(filePath, "utf8");
+    const data = format === "frontmatter" ? parseFrontmatter(raw, relLabel).frontmatter : parseYaml(raw, relLabel);
+    if (!data || typeof data !== "object" || Array.isArray(data)) {
+      errors.push(`${relLabel} must be a YAML object`);
+      return null;
+    }
+    scanObjectForSecretKeys(data, relLabel, errors);
+    return data;
+  } catch (err) {
+    errors.push(err.message);
+    return null;
+  }
+}
 
+function checkRefs(refs, validSet, context, refKind, errors) {
+  if (!Array.isArray(refs)) return;
+  for (const ref of refs) {
+    if (!validSet.has(ref)) {
+      errors.push(`${context}: references unknown ${refKind} '${ref}'`);
+    }
+  }
+}
+
+function validateOmlxConfig(cfg, context, errors) {
+  if (!cfg || typeof cfg !== "object" || cfg.endpoint === undefined) return;
+  try {
+    parseLoopbackEndpoint(cfg.endpoint);
+  } catch (err) {
+    errors.push(`${context}: ${err.message}`);
+  }
+}
+
+function validateRootManifest(rootDir, errors) {
   const factoryPath = join(rootDir, "factory.yaml");
-  let factory = null;
+  const factory = loadManifest(factoryPath, "factory.yaml", "yaml", errors);
+  if (!factory) return null;
 
-  if (!existsSync(factoryPath)) {
-    errors.push("Missing root factory.yaml");
-  } else {
-    try {
-      factory = parseYaml(readFileSync(factoryPath, "utf8"), "factory.yaml");
-      if (!factory || typeof factory !== "object" || Array.isArray(factory)) {
-        errors.push("factory.yaml must be a YAML object");
-        factory = null;
-      }
-    } catch (err) {
-      errors.push(err.message);
+  if (String(factory.schemaVersion) !== "0.1") {
+    errors.push(`factory.yaml schemaVersion must be "0.1" (got ${JSON.stringify(factory.schemaVersion)})`);
+  }
+  for (const reqKey of [
+    "codeForges",
+    "repositories",
+    "secrets",
+    "mcpServers",
+    "networkPolicy",
+    "workerDefaults",
+    "scorerDefaults",
+    "blueprint",
+  ]) {
+    if (!(reqKey in factory) || factory[reqKey] === undefined || factory[reqKey] === null) {
+      errors.push(`factory.yaml missing required section: ${reqKey}`);
     }
   }
-
-  if (factory) {
-    if (String(factory.schemaVersion) !== "0.1") {
-      errors.push(`factory.yaml schemaVersion must be "0.1" (got ${JSON.stringify(factory.schemaVersion)})`);
-    }
-    for (const reqKey of [
-      "codeForges",
-      "repositories",
-      "secrets",
-      "mcpServers",
-      "networkPolicy",
-      "workerDefaults",
-      "scorerDefaults",
-      "blueprint",
-    ]) {
-      if (!(reqKey in factory) || factory[reqKey] === undefined || factory[reqKey] === null) {
-        errors.push(`factory.yaml missing required section: ${reqKey}`);
-      }
-    }
-    if (factory.scorerDefaults && !isValidScore(factory.scorerDefaults.passingScore)) {
-      errors.push(
-        `factory.yaml scorerDefaults.passingScore must be a number in [0, 1] (got ${JSON.stringify(factory.scorerDefaults.passingScore)})`,
-      );
-    }
-    if (Array.isArray(factory.secrets)) {
-      factory.secrets.forEach((entry, idx) => {
-        if (typeof entry === "string") {
-          if (!entry.trim()) errors.push(`factory.yaml secrets[${idx}] must be a non-empty name`);
-        } else if (entry && typeof entry === "object") {
-          if (typeof entry.name !== "string" || !entry.name.trim()) {
-            errors.push(`factory.yaml secrets[${idx}] must declare a non-empty 'name'`);
-          }
-          scanObjectForSecretKeys(entry, `factory.yaml:secrets[${idx}]`, errors);
-        } else {
-          errors.push(`factory.yaml secrets[${idx}] must be a string or { name } object`);
+  if (factory.scorerDefaults && !isValidScore(factory.scorerDefaults.passingScore)) {
+    errors.push(
+      `factory.yaml scorerDefaults.passingScore must be a number in [0, 1] (got ${JSON.stringify(factory.scorerDefaults.passingScore)})`,
+    );
+  }
+  if (Array.isArray(factory.secrets)) {
+    factory.secrets.forEach((entry, idx) => {
+      if (typeof entry === "string") {
+        if (!entry.trim()) errors.push(`factory.yaml secrets[${idx}] must be a non-empty name`);
+      } else if (entry && typeof entry === "object") {
+        if (typeof entry.name !== "string" || !entry.name.trim()) {
+          errors.push(`factory.yaml secrets[${idx}] must declare a non-empty 'name'`);
         }
-      });
-    } else if (factory.secrets !== undefined) {
-      errors.push("factory.yaml secrets must be an array");
-    }
+      } else {
+        errors.push(`factory.yaml secrets[${idx}] must be a string or { name } object`);
+      }
+    });
+  } else if (factory.secrets !== undefined) {
+    errors.push("factory.yaml secrets must be an array");
   }
+  return factory;
+}
 
-  const mcpServerNames = new Set(
-    factory?.mcpServers && typeof factory.mcpServers === "object" ? Object.keys(factory.mcpServers) : [],
-  );
-
-  // Workers
+function validateWorkers(rootDir, mcpServerNames, errors) {
+  const workers = [];
   const workersDir = join(rootDir, "workers");
   for (const slug of listSubdirs(workersDir)) {
-    const workerFile = join(workersDir, slug, "worker.md");
     const relFile = `workers/${slug}/worker.md`;
-    if (!existsSync(workerFile)) {
-      errors.push(`Missing ${relFile}`);
-      continue;
+    const frontmatter = loadManifest(join(workersDir, slug, "worker.md"), relFile, "frontmatter", errors);
+    if (!frontmatter) continue;
+
+    if (String(frontmatter.schemaVersion) !== "0.1") {
+      errors.push(`${relFile}: schemaVersion must be "0.1"`);
     }
-    try {
-      const { frontmatter } = parseFrontmatter(readFileSync(workerFile, "utf8"), relFile);
-      if (String(frontmatter.schemaVersion) !== "0.1") {
-        errors.push(`${relFile}: schemaVersion must be "0.1"`);
-      }
-      if (frontmatter.slug !== slug) {
-        errors.push(`${relFile}: slug '${frontmatter.slug}' must match directory '${slug}'`);
-      }
-      if (!ALLOWED_WORKER_ROLES.has(frontmatter.workerRole)) {
-        errors.push(
-          `${relFile}: invalid workerRole '${frontmatter.workerRole}' (allowed: ${[...ALLOWED_WORKER_ROLES].join(", ")})`,
-        );
-      }
-      if (Array.isArray(frontmatter.mcpServers)) {
-        for (const srv of frontmatter.mcpServers) {
-          if (mcpServerNames.size > 0 && !mcpServerNames.has(srv)) {
-            errors.push(`${relFile}: references unknown mcpServer '${srv}'`);
-          }
-        }
-      }
-      workers.push({ slug, file: relFile, ...frontmatter });
-    } catch (err) {
-      errors.push(err.message);
+    if (frontmatter.slug !== slug) {
+      errors.push(`${relFile}: slug '${frontmatter.slug}' must match directory '${slug}'`);
     }
+    if (!ALLOWED_WORKER_ROLES.has(frontmatter.workerRole)) {
+      errors.push(
+        `${relFile}: invalid workerRole '${frontmatter.workerRole}' (allowed: ${[...ALLOWED_WORKER_ROLES].join(", ")})`,
+      );
+    }
+    if (mcpServerNames.size > 0) {
+      checkRefs(frontmatter.mcpServers, mcpServerNames, relFile, "mcpServer", errors);
+    }
+    validateOmlxConfig(frontmatter["x-omlx"], relFile, errors);
+    workers.push({ slug, file: relFile, ...frontmatter });
   }
 
   const foremen = workers.filter((w) => w.workerRole === "foreman");
   if (foremen.length !== 1) {
     errors.push(`Factory must define exactly one worker with workerRole: foreman (found ${foremen.length})`);
   }
-  const workerSlugs = new Set(workers.map((w) => w.slug));
+  return { workers, foremen, workerSlugs: new Set(workers.map((w) => w.slug)) };
+}
 
-  // Scorers
+function validateScorers(rootDir, errors) {
+  const scorers = [];
   const scorersDir = join(rootDir, "scorers");
   for (const slug of listSubdirs(scorersDir)) {
-    const scorerFile = join(scorersDir, slug, "scorer.md");
     const relFile = `scorers/${slug}/scorer.md`;
-    if (!existsSync(scorerFile)) {
-      errors.push(`Missing ${relFile}`);
+    const frontmatter = loadManifest(join(scorersDir, slug, "scorer.md"), relFile, "frontmatter", errors);
+    if (!frontmatter) continue;
+
+    if (String(frontmatter.schemaVersion) !== "0.1") {
+      errors.push(`${relFile}: schemaVersion must be "0.1"`);
+    }
+    if (frontmatter.slug !== slug) {
+      errors.push(`${relFile}: slug '${frontmatter.slug}' must match directory '${slug}'`);
+    }
+    if (!isValidScore(frontmatter.passingScore)) {
+      errors.push(
+        `${relFile}: passingScore must be a number in [0, 1] (got ${JSON.stringify(frontmatter.passingScore)})`,
+      );
+    }
+    validateOmlxConfig(frontmatter["x-omlx"], relFile, errors);
+    if (frontmatter["x-checks"] !== undefined) {
+      if (!Array.isArray(frontmatter["x-checks"])) {
+        errors.push(`${relFile}: x-checks must be an array`);
+      } else {
+        frontmatter["x-checks"].forEach((chk, idx) => {
+          if (!chk || typeof chk !== "object" || !chk.id || !chk.kind) {
+            errors.push(`${relFile}: x-checks[${idx}] must declare 'id' and 'kind'`);
+          }
+        });
+      }
+    }
+    scorers.push({ slug, file: relFile, ...frontmatter });
+  }
+  return { scorers, scorerSlugs: new Set(scorers.map((s) => s.slug)) };
+}
+
+function validateStages(rootDir, workerSlugs, scorerSlugs, errors) {
+  const stages = [];
+  const stageFileSlugs = new Map();
+  const stagesDir = join(rootDir, "stages");
+  if (!existsSync(stagesDir)) return { stages, stageFileSlugs };
+
+  for (const file of readdirSync(stagesDir).filter((f) => f.endsWith(".md")).sort()) {
+    const relFile = `stages/${file}`;
+    const stem = file.replace(/\.md$/, "");
+    const frontmatter = loadManifest(join(stagesDir, file), relFile, "frontmatter", errors);
+    if (!frontmatter) continue;
+
+    if (String(frontmatter.schemaVersion) !== "0.1") {
+      errors.push(`${relFile}: schemaVersion must be "0.1"`);
+    }
+    if (frontmatter.slug !== stem) {
+      errors.push(`${relFile}: slug '${frontmatter.slug}' must match filename stem '${stem}'`);
+    }
+    if (!workerSlugs.has(frontmatter.worker)) {
+      errors.push(`${relFile}: references unknown worker '${frontmatter.worker}'`);
+    }
+    checkRefs(frontmatter.scorers, scorerSlugs, relFile, "scorer", errors);
+    stageFileSlugs.set(relFile, frontmatter);
+    stages.push({ slug: stem, file: relFile, ...frontmatter });
+  }
+  return { stages, stageFileSlugs };
+}
+
+function validateBlueprint(factory, foremen, workerSlugs, scorerSlugs, stageFileSlugs, errors) {
+  if (!factory?.blueprint) return;
+  const bp = factory.blueprint;
+  if (!bp.foreman || !foremen.some((f) => f.slug === bp.foreman)) {
+    errors.push(`factory.yaml blueprint.foreman '${bp.foreman}' must reference the foreman worker`);
+  }
+  if (!Array.isArray(bp.stages) || bp.stages.length === 0) {
+    errors.push("factory.yaml blueprint.stages must be a non-empty array");
+    return;
+  }
+
+  const bpSlugs = new Set();
+  for (const st of bp.stages) {
+    if (!st?.slug) {
+      errors.push("factory.yaml blueprint stage missing slug");
       continue;
     }
-    try {
-      const { frontmatter } = parseFrontmatter(readFileSync(scorerFile, "utf8"), relFile);
-      if (String(frontmatter.schemaVersion) !== "0.1") {
-        errors.push(`${relFile}: schemaVersion must be "0.1"`);
+    if (bpSlugs.has(st.slug)) {
+      errors.push(`factory.yaml blueprint has duplicate stage slug '${st.slug}'`);
+    }
+    bpSlugs.add(st.slug);
+  }
+  for (const st of bp.stages) {
+    if (!st?.slug) continue;
+    if (st.next && !bpSlugs.has(st.next)) {
+      errors.push(`factory.yaml blueprint stage '${st.slug}' next '${st.next}' does not exist`);
+    }
+    if (st.onFail && !bpSlugs.has(st.onFail)) {
+      errors.push(`factory.yaml blueprint stage '${st.slug}' onFail '${st.onFail}' does not exist`);
+    }
+    if (st.kind !== "human-gate") {
+      if (!workerSlugs.has(st.worker)) {
+        errors.push(`factory.yaml blueprint stage '${st.slug}' references unknown worker '${st.worker}'`);
       }
-      if (frontmatter.slug !== slug) {
-        errors.push(`${relFile}: slug '${frontmatter.slug}' must match directory '${slug}'`);
+      if (!st.stageFile || !stageFileSlugs.has(st.stageFile)) {
+        errors.push(`factory.yaml blueprint stage '${st.slug}' references missing stageFile '${st.stageFile}'`);
       }
-      if (!isValidScore(frontmatter.passingScore)) {
-        errors.push(
-          `${relFile}: passingScore must be a number in [0, 1] (got ${JSON.stringify(frontmatter.passingScore)})`,
-        );
-      }
-      if (frontmatter["x-checks"] !== undefined) {
-        if (!Array.isArray(frontmatter["x-checks"])) {
-          errors.push(`${relFile}: x-checks must be an array`);
-        } else {
-          frontmatter["x-checks"].forEach((chk, idx) => {
-            if (!chk || typeof chk !== "object" || !chk.id || !chk.kind) {
-              errors.push(`${relFile}: x-checks[${idx}] must declare 'id' and 'kind'`);
-            }
-          });
-        }
-      }
-      scorers.push({ slug, file: relFile, ...frontmatter });
-    } catch (err) {
-      errors.push(err.message);
+      checkRefs(st.scorers, scorerSlugs, `factory.yaml blueprint stage '${st.slug}'`, "scorer", errors);
     }
   }
-  const scorerSlugs = new Set(scorers.map((s) => s.slug));
+}
 
-  // Stages
-  const stagesDir = join(rootDir, "stages");
-  const stageFileSlugs = new Map();
-  if (existsSync(stagesDir)) {
-    for (const file of readdirSync(stagesDir).filter((f) => f.endsWith(".md")).sort()) {
-      const relFile = `stages/${file}`;
-      const stem = file.replace(/\.md$/, "");
-      try {
-        const { frontmatter } = parseFrontmatter(readFileSync(join(stagesDir, file), "utf8"), relFile);
-        if (String(frontmatter.schemaVersion) !== "0.1") {
-          errors.push(`${relFile}: schemaVersion must be "0.1"`);
-        }
-        if (frontmatter.slug !== stem) {
-          errors.push(`${relFile}: slug '${frontmatter.slug}' must match filename stem '${stem}'`);
-        }
-        if (!workerSlugs.has(frontmatter.worker)) {
-          errors.push(`${relFile}: references unknown worker '${frontmatter.worker}'`);
-        }
-        if (Array.isArray(frontmatter.scorers)) {
-          for (const sc of frontmatter.scorers) {
-            if (!scorerSlugs.has(sc)) {
-              errors.push(`${relFile}: references unknown scorer '${sc}'`);
-            }
-          }
-        }
-        stageFileSlugs.set(relFile, frontmatter);
-        stages.push({ slug: stem, file: relFile, ...frontmatter });
-      } catch (err) {
-        errors.push(err.message);
-      }
-    }
-  }
-
-  // Blueprint cross-references
-  if (factory?.blueprint) {
-    const bp = factory.blueprint;
-    if (!bp.foreman || !foremen.some((f) => f.slug === bp.foreman)) {
-      errors.push(`factory.yaml blueprint.foreman '${bp.foreman}' must reference the foreman worker`);
-    }
-    if (!Array.isArray(bp.stages) || bp.stages.length === 0) {
-      errors.push("factory.yaml blueprint.stages must be a non-empty array");
-    } else {
-      const bpSlugs = new Set();
-      for (const st of bp.stages) {
-        if (!st?.slug) {
-          errors.push("factory.yaml blueprint stage missing slug");
-          continue;
-        }
-        if (bpSlugs.has(st.slug)) {
-          errors.push(`factory.yaml blueprint has duplicate stage slug '${st.slug}'`);
-        }
-        bpSlugs.add(st.slug);
-      }
-      for (const st of bp.stages) {
-        if (!st?.slug) continue;
-        if (st.next && !bpSlugs.has(st.next)) {
-          errors.push(`factory.yaml blueprint stage '${st.slug}' next '${st.next}' does not exist`);
-        }
-        if (st.onFail && !bpSlugs.has(st.onFail)) {
-          errors.push(`factory.yaml blueprint stage '${st.slug}' onFail '${st.onFail}' does not exist`);
-        }
-        if (st.kind !== "human-gate") {
-          if (!workerSlugs.has(st.worker)) {
-            errors.push(`factory.yaml blueprint stage '${st.slug}' references unknown worker '${st.worker}'`);
-          }
-          if (!st.stageFile || !stageFileSlugs.has(st.stageFile)) {
-            errors.push(`factory.yaml blueprint stage '${st.slug}' references missing stageFile '${st.stageFile}'`);
-          }
-          if (Array.isArray(st.scorers)) {
-            for (const sc of st.scorers) {
-              if (!scorerSlugs.has(sc)) {
-                errors.push(`factory.yaml blueprint stage '${st.slug}' references unknown scorer '${sc}'`);
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-
-  // Benchmarks
+function validateBenchmarks(rootDir, scorerSlugs, errors) {
+  const benchmarks = [];
   const benchmarksDir = join(rootDir, "benchmarks");
   for (const slug of listSubdirs(benchmarksDir)) {
-    const suiteFile = join(benchmarksDir, slug, "suite.yaml");
+    const suiteDir = join(benchmarksDir, slug);
     const relFile = `benchmarks/${slug}/suite.yaml`;
-    if (!existsSync(suiteFile)) {
-      errors.push(`Missing ${relFile}`);
-      continue;
-    }
-    try {
-      const suite = parseYaml(readFileSync(suiteFile, "utf8"), relFile);
-      if (String(suite?.schemaVersion) !== "0.1") {
-        errors.push(`${relFile}: schemaVersion must be "0.1"`);
-      }
-      if (suite?.slug !== slug) {
-        errors.push(`${relFile}: slug '${suite?.slug}' must match directory '${slug}'`);
-      }
-      if (!isValidScore(suite?.passingScore)) {
-        errors.push(
-          `${relFile}: passingScore must be a number in [0, 1] (got ${JSON.stringify(suite?.passingScore)})`,
-        );
-      }
-      if (Array.isArray(suite?.scorers)) {
-        for (const sc of suite.scorers) {
-          if (!scorerSlugs.has(sc)) {
-            errors.push(`${relFile}: references unknown scorer '${sc}'`);
-          }
-        }
-      }
-      const parsedTasks = [];
-      if (!Array.isArray(suite?.tasks) || suite.tasks.length === 0) {
-        errors.push(`${relFile}: tasks must be a non-empty array`);
-      } else {
-        for (const relTask of suite.tasks) {
-          const taskAbs = join(benchmarksDir, slug, relTask);
-          const taskDisplay = `benchmarks/${slug}/${relTask}`;
-          if (!existsSync(taskAbs)) {
-            errors.push(`${relFile}: missing task file '${taskDisplay}'`);
-            continue;
-          }
-          try {
-            const task = parseYaml(readFileSync(taskAbs, "utf8"), taskDisplay);
-            if (String(task?.schemaVersion) !== "0.1") {
-              errors.push(`${taskDisplay}: schemaVersion must be "0.1"`);
-            }
-            if (!task?.id) {
-              errors.push(`${taskDisplay}: missing required 'id'`);
-            }
-            parsedTasks.push({ id: task?.id, file: taskDisplay, title: task?.title });
-          } catch (err) {
-            errors.push(err.message);
-          }
-        }
-      }
-      benchmarks.push({ slug, file: relFile, name: suite?.name, passingScore: suite?.passingScore, tasks: parsedTasks });
-    } catch (err) {
-      errors.push(err.message);
-    }
-  }
+    const suite = loadManifest(join(suiteDir, "suite.yaml"), relFile, "yaml", errors);
+    if (!suite) continue;
 
-  // Inline secret scan across all OFS files
+    if (String(suite.schemaVersion) !== "0.1") {
+      errors.push(`${relFile}: schemaVersion must be "0.1"`);
+    }
+    if (suite.slug !== slug) {
+      errors.push(`${relFile}: slug '${suite.slug}' must match directory '${slug}'`);
+    }
+    if (!isValidScore(suite.passingScore)) {
+      errors.push(
+        `${relFile}: passingScore must be a number in [0, 1] (got ${JSON.stringify(suite.passingScore)})`,
+      );
+    }
+    checkRefs(suite.scorers, scorerSlugs, relFile, "scorer", errors);
+
+    const parsedTasks = [];
+    if (!Array.isArray(suite.tasks) || suite.tasks.length === 0) {
+      errors.push(`${relFile}: tasks must be a non-empty array`);
+    } else {
+      for (const relTask of suite.tasks) {
+        const taskDisplay = `benchmarks/${slug}/${relTask}`;
+        let taskAbs;
+        try {
+          taskAbs = resolveContained(suiteDir, relTask);
+        } catch (err) {
+          errors.push(`${relFile}: ${err.message}`);
+          continue;
+        }
+        const task = loadManifest(taskAbs, taskDisplay, "yaml", errors);
+        if (!task) continue;
+        if (String(task.schemaVersion) !== "0.1") {
+          errors.push(`${taskDisplay}: schemaVersion must be "0.1"`);
+        }
+        if (!task.id) {
+          errors.push(`${taskDisplay}: missing required 'id'`);
+        }
+        parsedTasks.push({ id: task.id, file: taskDisplay, title: task.title });
+      }
+    }
+    benchmarks.push({ slug, file: relFile, name: suite.name, passingScore: suite.passingScore, tasks: parsedTasks });
+  }
+  return benchmarks;
+}
+
+export function validateFactory(rootDir = DEFAULT_ROOT) {
+  const errors = [];
+  const factory = validateRootManifest(rootDir, errors);
+  const mcpServerNames = new Set(
+    factory?.mcpServers && typeof factory.mcpServers === "object" ? Object.keys(factory.mcpServers) : [],
+  );
+
+  const { workers, foremen, workerSlugs } = validateWorkers(rootDir, mcpServerNames, errors);
+  const { scorers, scorerSlugs } = validateScorers(rootDir, errors);
+  const { stages, stageFileSlugs } = validateStages(rootDir, workerSlugs, scorerSlugs, errors);
+  validateBlueprint(factory, foremen, workerSlugs, scorerSlugs, stageFileSlugs, errors);
+  const benchmarks = validateBenchmarks(rootDir, scorerSlugs, errors);
+
   const secretFindings = scanPathsForInlineSecrets(rootDir, [
     "factory.yaml",
     "workers",
@@ -504,7 +579,6 @@ export function validateFactory(rootDir = DEFAULT_ROOT) {
   return {
     valid: errors.length === 0,
     errors,
-    warnings,
     counts: {
       workers: workers.length,
       stages: stages.length,
@@ -563,11 +637,22 @@ export function inspectFactory(rootDir = DEFAULT_ROOT) {
   };
 }
 
-function runSingleCheck(check, targetDir) {
+function runSingleCheck(check, targetDir, getTargetFiles) {
   const weight = typeof check.weight === "number" && check.weight > 0 ? check.weight : 1;
 
   if (check.kind === "path-exists") {
-    const full = join(targetDir, check.path);
+    let full;
+    try {
+      full = resolveContained(targetDir, check.path);
+    } catch (err) {
+      return {
+        id: check.id,
+        kind: check.kind,
+        weight,
+        pass: false,
+        detail: err.message,
+      };
+    }
     const pass = existsSync(full);
     return {
       id: check.id,
@@ -580,7 +665,7 @@ function runSingleCheck(check, targetDir) {
 
   if (check.kind === "no-matching-files") {
     const exts = new Set((check.extensions || []).map((e) => e.toLowerCase()));
-    const files = listTargetFiles(targetDir);
+    const files = getTargetFiles();
     const matched = files.filter((f) => exts.has(extname(f).toLowerCase()));
     return {
       id: check.id,
@@ -595,7 +680,7 @@ function runSingleCheck(check, targetDir) {
     const regex = new RegExp(check.pattern, "m");
     const exts = check.extensions ? new Set(check.extensions.map((e) => e.toLowerCase())) : null;
     const excludes = check.excludePaths || [];
-    const files = listTargetFiles(targetDir);
+    const files = getTargetFiles();
     const hits = [];
     for (const rel of files) {
       if (exts && !exts.has(extname(rel).toLowerCase())) continue;
@@ -655,17 +740,19 @@ function runSingleCheck(check, targetDir) {
   };
 }
 
-async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit }) {
+async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit, getTargetFiles }) {
   const cfg = scorer["x-omlx"];
   if (!cfg || cfg.mode !== "systemone") return null;
 
-  const endpoint = String(cfg.endpoint || "http://127.0.0.1:8000/v1/systemone");
-  const baseUrl = endpoint.replace(/\/v1\/systemone\/?$/, "");
+  const endpointUrl = parseLoopbackEndpoint(cfg.endpoint || "http://127.0.0.1:8000/v1/systemone");
+  const endpoint = endpointUrl.href;
+  const baseUrl = endpointUrl.origin;
   const apiKey = process.env.OMLX_API_KEY || "cf-access";
 
   try {
     const probe = await fetch(`${baseUrl}/v1/models`, {
       headers: { authorization: `Bearer ${apiKey}` },
+      redirect: "manual",
       signal: AbortSignal.timeout(1500),
     });
     if (!probe.ok) {
@@ -677,8 +764,9 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit }) {
     return { reachable: false, skipped: true };
   }
 
-  const ruleRel = Array.isArray(scorer.rules) ? scorer.rules[0] : ".agents/rules/00-core.md";
-  const ruleAbs = join(targetDir, ruleRel);
+  const ruleRel =
+    Array.isArray(scorer.rules) && scorer.rules.length > 0 ? scorer.rules[0] : ".agents/rules/00-core.md";
+  const ruleAbs = resolveContained(targetDir, ruleRel);
   if (!existsSync(ruleAbs)) {
     emit?.("warn", { scorer: scorer.slug, message: `Rule file ${ruleRel} not found; skipped SystemOne scoring` });
     return { reachable: true, skipped: true };
@@ -687,7 +775,7 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit }) {
   const ruleContent = readFileSync(ruleAbs, "utf8");
   const model = cfg.model || "OpenJev-Flash-9B-MLX-4bit";
   const threshold = typeof cfg.threshold === "number" ? cfg.threshold : 0.3;
-  const sampleFiles = listTargetFiles(targetDir)
+  const sampleFiles = getTargetFiles()
     .filter((f) => (f.endsWith(".js") || f.endsWith(".ts")) && !f.startsWith(".agents/rules/"))
     .slice(0, limit);
 
@@ -701,6 +789,7 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit }) {
       const resp = await fetch(endpoint, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${apiKey}` },
+        redirect: "manual",
         body: JSON.stringify({
           model,
           state,
@@ -732,7 +821,10 @@ async function runOptionalSystemOne(scorer, targetDir, { limit = 3, emit }) {
 }
 
 export async function runScorer(slug, { rootDir = DEFAULT_ROOT, targetDir, noOmlx = false, limit = 3, emit } = {}) {
-  const scorerFile = join(rootDir, "scorers", slug, "scorer.md");
+  if (typeof slug !== "string" || !SLUG_RE.test(slug)) {
+    throw new Error(`Invalid scorer slug ${JSON.stringify(slug)}: must match ${SLUG_RE}`);
+  }
+  const scorerFile = resolveContained(join(rootDir, "scorers"), `${slug}/scorer.md`);
   if (!existsSync(scorerFile)) {
     throw new Error(`Scorer not found: scorers/${slug}/scorer.md`);
   }
@@ -742,21 +834,31 @@ export async function runScorer(slug, { rootDir = DEFAULT_ROOT, targetDir, noOml
   }
 
   const resolvedTarget = resolve(targetDir || rootDir);
+  let cachedTargetFiles = null;
+  const getTargetFiles = () => {
+    if (cachedTargetFiles === null) {
+      cachedTargetFiles = listTargetFiles(resolvedTarget);
+    }
+    return cachedTargetFiles;
+  };
+
   const checks = Array.isArray(frontmatter["x-checks"]) ? frontmatter["x-checks"] : [];
   const results = [];
 
   for (const check of checks) {
-    const res = runSingleCheck(check, resolvedTarget);
+    const res = runSingleCheck(check, resolvedTarget, getTargetFiles);
     results.push(res);
     emit?.("step", { scorer: slug, check: res.id, pass: res.pass, detail: res.detail });
   }
 
   const totalWeight = results.reduce((sum, r) => sum + r.weight, 0);
   const earnedWeight = results.reduce((sum, r) => sum + (r.pass ? r.weight : 0), 0);
-  const score = totalWeight > 0 ? Number((earnedWeight / totalWeight).toFixed(4)) : 1;
-  const passed = score >= frontmatter.passingScore;
+  const score = totalWeight > 0 ? Number((earnedWeight / totalWeight).toFixed(4)) : 0;
+  const passed = results.length > 0 && totalWeight > 0 && score >= frontmatter.passingScore;
 
-  const systemone = noOmlx ? null : await runOptionalSystemOne(frontmatter, resolvedTarget, { limit, emit });
+  const systemone = noOmlx
+    ? null
+    : await runOptionalSystemOne(frontmatter, resolvedTarget, { limit, emit, getTargetFiles });
 
   return {
     slug,
@@ -790,14 +892,12 @@ async function main() {
     emitEvent("start", { command: "validate", root: flags.root });
     const res = validateFactory(flags.root);
     emitEvent("step", { phase: "structural-validation", counts: res.counts });
-    for (const w of res.warnings) emitEvent("warn", { message: w });
     for (const e of res.errors) emitEvent("error", { message: e });
     emitEvent("done", {
       command: "validate",
       valid: res.valid,
       counts: res.counts,
       errorCount: res.errors.length,
-      warningCount: res.warnings.length,
       errors: res.errors,
     });
     process.exit(res.valid ? 0 : 1);

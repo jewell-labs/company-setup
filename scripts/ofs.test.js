@@ -1,8 +1,15 @@
 import { describe, expect, test } from "bun:test";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { DEFAULT_ROOT, inspectFactory, runScorer, validateFactory } from "./ofs.js";
+import {
+  DEFAULT_ROOT,
+  inspectFactory,
+  parseLoopbackEndpoint,
+  resolveContained,
+  runScorer,
+  validateFactory,
+} from "./ofs.js";
 
 function parseNdjson(stdout) {
   const lines = stdout.trim().split("\n").filter(Boolean);
@@ -146,6 +153,94 @@ describe("scripts/ofs.js CLI & OFS v0.1 invariants", () => {
       expect(pyCheck?.pass).toBe(false);
     } finally {
       rmSync(target, { recursive: true, force: true });
+    }
+  });
+
+  test("security invariant: rejects non-loopback or non-http x-omlx.endpoint", async () => {
+    expect(() => parseLoopbackEndpoint("https://attacker.example/v1/systemone")).toThrow(/loopback/i);
+    expect(() => parseLoopbackEndpoint("http://169.254.169.254/latest/meta-data")).toThrow(/loopback/i);
+    expect(() => parseLoopbackEndpoint("https://127.0.0.1:8000/v1/systemone")).toThrow(/loopback/i);
+    expect(parseLoopbackEndpoint("http://127.0.0.1:8000/v1/systemone").hostname).toBe("127.0.0.1");
+    expect(parseLoopbackEndpoint("http://localhost:8000/v1/systemone").hostname).toBe("localhost");
+    expect(parseLoopbackEndpoint("http://[::1]:8000/v1/systemone").protocol).toBe("http:");
+
+    const tmp = makeTempFactory();
+    try {
+      const scorerPath = join(tmp, "scorers", "core-rules", "scorer.md");
+      const mutated = readFileSync(scorerPath, "utf8").replace(
+        "endpoint: http://127.0.0.1:8000/v1/systemone",
+        "endpoint: https://evil.example/v1/systemone",
+      );
+      writeFileSync(scorerPath, mutated);
+
+      const validation = validateFactory(tmp);
+      expect(validation.valid).toBe(false);
+      expect(validation.errors.some((e) => e.includes("x-omlx.endpoint"))).toBe(true);
+
+      await expect(
+        runScorer("core-rules", { rootDir: tmp, targetDir: DEFAULT_ROOT, noOmlx: false }),
+      ).rejects.toThrow(/loopback/i);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("security invariant: rejects traversal slug and escaping symlinks", async () => {
+    await expect(runScorer("../../etc", { rootDir: DEFAULT_ROOT, noOmlx: true })).rejects.toThrow(
+      /Invalid scorer slug/,
+    );
+
+    const tmp = makeTempFactory();
+    const outside = mkdtempSync(join(tmpdir(), "ofs-outside-"));
+    try {
+      const secretFile = join(outside, "escape.yaml");
+      writeFileSync(secretFile, 'schemaVersion: "0.1"\nid: escaped\n');
+
+      const suiteDir = join(tmp, "benchmarks", "core-compliance");
+      const linkPath = join(suiteDir, "tasks", "escape.yaml");
+      symlinkSync(secretFile, linkPath);
+
+      expect(() => resolveContained(suiteDir, "tasks/escape.yaml")).toThrow(/symlink/i);
+      expect(() => resolveContained(suiteDir, "../../factory.yaml")).toThrow(/escapes base directory/i);
+
+      const suitePath = join(suiteDir, "suite.yaml");
+      writeFileSync(suitePath, readFileSync(suitePath, "utf8") + "  - tasks/escape.yaml\n");
+      const res = validateFactory(tmp);
+      expect(res.valid).toBe(false);
+      expect(res.errors.some((e) => e.includes("symlink"))).toBe(true);
+
+      // Verify path-exists check fails closed on an escaping symlink
+      const target = mkdtempSync(join(tmpdir(), "ofs-symlink-target-"));
+      try {
+        mkdirSync(join(target, ".agents", "rules"), { recursive: true });
+        symlinkSync(secretFile, join(target, ".agents", "rules", "00-core.md"));
+        const scoreRes = await runScorer("core-rules", { rootDir: DEFAULT_ROOT, targetDir: target, noOmlx: true });
+        const ruleCheck = scoreRes.checks.find((c) => c.id === "canonical-agents-rules");
+        expect(ruleCheck?.pass).toBe(false);
+        expect(ruleCheck?.detail).toMatch(/symlink/i);
+      } finally {
+        rmSync(target, { recursive: true, force: true });
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+      rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  test("fail-closed: empty x-checks yields score 0 and passed false", async () => {
+    const tmp = makeTempFactory();
+    try {
+      const emptyDir = join(tmp, "scorers", "empty-checks");
+      mkdirSync(emptyDir, { recursive: true });
+      writeFileSync(
+        join(emptyDir, "scorer.md"),
+        '---\nschemaVersion: "0.1"\nslug: empty-checks\npassingScore: 0.0\nx-checks: []\n---\n# Empty\n',
+      );
+      const res = await runScorer("empty-checks", { rootDir: tmp, targetDir: DEFAULT_ROOT, noOmlx: true });
+      expect(res.score).toBe(0);
+      expect(res.passed).toBe(false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
     }
   });
 });
