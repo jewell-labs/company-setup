@@ -42,6 +42,14 @@ export const CORE_RULE_FILES = [
   "05-mcpfs.md",
 ];
 
+export const MCPFS_CLIENT_FILES = [
+  ["common.js", 0o644],
+  ["broker.js", 0o755],
+  ["headers-helper.js", 0o755],
+  ["stdio-shim.js", 0o755],
+  ["mcpfs-cli.js", 0o755],
+];
+
 async function getPinnedSecurityAuditSha(cfg) {
   const localVersions = SCRIPT_DIR ? join(SCRIPT_DIR, "versions.json") : "";
   const candidate = localVersions && existsSync(localVersions)
@@ -142,7 +150,16 @@ export async function installGrokConfig(targetHome, cfg) {
   const hooksDir = join(grokDir, "hooks");
   const agentsRoot = join(targetHome, ".agents");
 
+  const mcpfsDir = join(agentsRoot, "mcpfs");
+
   section(`Installing deterministic Grok Build & canonical .agents config (${grokDir}, ${agentsRoot})`);
+
+  // Enforce non-symlinked 0700 ~/.agents/mcpfs/ directory before installing client files (THREAT-MODEL.md I13)
+  if (existsSync(mcpfsDir) && lstatSync(mcpfsDir).isSymbolicLink()) {
+    die(`Refusing symlinked mcpfs directory: ${mcpfsDir}`);
+  }
+  mkdirSync(mcpfsDir, { recursive: true, mode: 0o700 });
+  chmodSync(mcpfsDir, 0o700);
 
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
@@ -150,6 +167,7 @@ export async function installGrokConfig(targetHome, cfg) {
     [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
     [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],
+    ...MCPFS_CLIENT_FILES.map(([f, mode]) => [`apps/mcpfs/client/${f}`, join(mcpfsDir, f), mode, false]),
     ...CORE_RULE_FILES.map((f) => [`.agents/rules/${f}`, join(agentsRoot, "rules", f), 0o644, false]),
     [".agents/skills/local-first-coding/SKILL.md", join(agentsRoot, "skills", "local-first-coding", "SKILL.md"), 0o644, false],
     [".agents/agents/local-coder.md", join(agentsRoot, "agents", "local-coder.md"), 0o644, false],
@@ -175,6 +193,19 @@ export async function installGrokConfig(targetHome, cfg) {
       .replaceAll("__APEX__", apex)
       .replaceAll("__MCPFS_SUBDOMAIN__", mcpfsSubdomain);
 
+  // Fetch & install all declarative assets first so ~/.agents/mcpfs/headers-helper.js exists before config.toml rendering
+  for (const [relPath, dstPath, mode, shouldRender] of assets) {
+    const tmpPath = join(WORK_DIR, "grok-assets", relPath);
+    if (!(await fetchAsset(relPath, tmpPath, cfg.repo, cfg.ref))) die(`Failed to fetch ${relPath}`);
+    mkdirSync(dirname(dstPath), { recursive: true });
+    if (shouldRender) {
+      writeFileSync(dstPath, renderTemplate(readFileSync(tmpPath, "utf8")), "utf8");
+    } else {
+      copyFileSync(tmpPath, dstPath);
+    }
+    chmodSync(dstPath, mode);
+  }
+
   // Fetch and render ~/.grok/config.toml (with backup on diff)
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
   if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
@@ -182,7 +213,7 @@ export async function installGrokConfig(targetHome, cfg) {
   if (cfg.omlxPort !== 8000) {
     rendered = rendered.replace("http://127.0.0.1:8000/v1", `http://127.0.0.1:${cfg.omlxPort}/v1`);
   }
-  const mcpfsHelperPath = join(agentsRoot, "mcpfs", "headers-helper.js");
+  const mcpfsHelperPath = join(mcpfsDir, "headers-helper.js");
   if (cfg.mcpfsEnabled && existsSync(mcpfsHelperPath)) {
     rendered = rendered.replace(
       /(\[mcp_servers\.mcpfs\][\s\S]*?headers_helper = "[^\n]+"\n)enabled = false/,
@@ -199,19 +230,6 @@ export async function installGrokConfig(targetHome, cfg) {
   }
   writeFileSync(dstCfg, rendered, "utf8");
   chmodSync(dstCfg, 0o600);
-
-  // Fetch & install all declarative assets
-  for (const [relPath, dstPath, mode, shouldRender] of assets) {
-    const tmpPath = join(WORK_DIR, "grok-assets", relPath);
-    if (!(await fetchAsset(relPath, tmpPath, cfg.repo, cfg.ref))) die(`Failed to fetch ${relPath}`);
-    mkdirSync(dirname(dstPath), { recursive: true });
-    if (shouldRender) {
-      writeFileSync(dstPath, renderTemplate(readFileSync(tmpPath, "utf8")), "utf8");
-    } else {
-      copyFileSync(tmpPath, dstPath);
-    }
-    chmodSync(dstPath, mode);
-  }
 
   // Record checkout metadata & install repo pre-commit hook when running from a checkout
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, ".git"))) {
@@ -413,6 +431,23 @@ export function verifyGrokConfig(targetHome, omlxPort) {
     }
   } else {
     checkFail(`Canonical ${canonicalMcpfsJson} missing`);
+  }
+
+  const mcpfsClientDir = join(agentsRoot, "mcpfs");
+  const missingClientFiles = MCPFS_CLIENT_FILES.filter(([f, mode]) => {
+    const p = join(mcpfsClientDir, f);
+    if (!existsSync(p)) return true;
+    if ((mode & 0o111) !== 0 && (statSync(p).mode & 0o111) === 0) return true;
+    return false;
+  }).map(([f]) => f);
+  const mcpfsDirSafe =
+    existsSync(mcpfsClientDir) &&
+    !lstatSync(mcpfsClientDir).isSymbolicLink() &&
+    (statSync(mcpfsClientDir).mode & 0o777) === 0o700;
+  if (mcpfsDirSafe && missingClientFiles.length === 0) {
+    checkPass(`Local mcpfs client (${mcpfsClientDir}, mode 0700) with broker, headers-helper, stdio-shim & CLI installed`);
+  } else {
+    checkFail(`Local mcpfs client incomplete or insecure at ${mcpfsClientDir} (dirSafe=${mcpfsDirSafe}, missing=[${missingClientFiles.join(",")}])`);
   }
 
   if (existsSync(syncSymlinksPath) && (statSync(syncSymlinksPath).mode & 0o111) !== 0) {

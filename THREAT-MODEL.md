@@ -95,7 +95,7 @@
 - sinks: Pre-commit / CI pass-fail exit codes.
 
 ### S6 Central `mcpfs` Gateway
-- paths: `apps/mcpfs/**`
+- paths: `apps/mcpfs/src/**`, `apps/mcpfs/wrangler.jsonc`, `apps/mcpfs/dist/**`
 - reached by: P1, P3, P4
 - input: OAuth 2.1 browser/token flows, Streamable HTTP `POST /mcp` JSON-RPC 2.0 (`search_tools`, `describe_tool`, `call_tool`, `run_code`), `/api/telemetry/batch`, `/api/apps/sync`, `/api/events` WebSockets, and `cf.artifacts.repo.pushed` Queue messages.
 - invariants:
@@ -103,6 +103,15 @@
   - I19 `run_code` and child-app `bundled-ts` tools execute exclusively inside ephemeral Dynamic Workers (`env.LOADER.load()` from stateless `fetch()`, `globalOutbound: null`, `McpfsToolBridge` call/concurrency/depth/timeout/output budgets); all responses and errors pass through Varlock + structural secret redaction, and `call_log` stores strictly metadata + allowlisted `error_class` enum only. Enforced: `apps/mcpfs/src/codemode.js`, `apps/mcpfs/src/security.js`, `apps/mcpfs/src/account-do.js`.
   - I20 Inherits `I1`–`I5` (`timingSafeEqualStr`, streaming `readBoundedBodyText`, public HTTPS + `redirect: "manual"` upstream calls, linear-time `scoreLinearQuery` with zero user `RegExp`, `workers_dev: false`, `preview_urls: false`, `global_fetch_strictly_public`) and `I12` (`sanitizeUntrustedText`). Enforced: `apps/mcpfs/src/security.js`, `apps/mcpfs/src/index.js`, `apps/mcpfs/wrangler.jsonc`.
 - sinks: SQLite Durable Object queries, Cloudflare Dynamic Workers (`env.LOADER`), outbound upstream `fetch()`, Hibernatable WebSockets, Cloudflare Artifacts.
+
+### S7 Local `mcpfs` Auth Broker, Harness Helpers & Operator CLI
+- paths: `apps/mcpfs/client/**`
+- reached by: P2, P3, P5, P6
+- input: Local Unix socket requests on `~/.agents/mcpfs/broker.sock`, stdin JSON-RPC 2.0 lines (`stdio-shim.js`), OAuth 2.1 loopback callbacks (`login`), and child repository `.agents/mcpfs.json` + `.agents/tools/*.ts` trees (`sync-app`).
+- invariants:
+  - I21 `~/.agents/mcpfs/` must be a non-symlinked, invoker-owned `0700` directory; `oauth.json` (`0600`) is read via `O_NOFOLLOW` and written atomically via `O_CREAT | O_EXCL | O_NOFOLLOW` + rename; `broker.sock` is bound `0600` with single-flight refresh coalescing and `GET /token` never exposes `refresh_token`. Enforced: `apps/mcpfs/client/common.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/headers-helper.js`.
+  - I22 `mcpfs-cli.js sync-app` enumerates repository files fail-closed via `git ls-files -z`, rejects symlinked files or paths escaping `repoRootReal`, scans manifests and bundled tools fail-closed for secret patterns and inline credential fields, enforces `https://` without embedded credentials for `remote-http`, and atomically rejects intra-app `<app>.<tool>` collisions. Enforced: `apps/mcpfs/client/mcpfs-cli.js` `stageChildApp`, `assertConfinedFile`, `listRepoFilesFailClosed`, `scanForSecrets`.
+- sinks: `~/.agents/mcpfs/oauth.json`, `~/.agents/mcpfs/broker.sock`, outbound HTTPS calls to `mcp.<apex>`, Artifacts working directory writes.
 
 ## Global invariants
 - G1 No tracked file contains real secrets, private keys, PII, hardcoded `/Users/<name>` paths, or company-specific identifiers from `*.local.*`. Enforced: `scripts/pre-commit-check.js` `main`, `.githooks/pre-commit`.
