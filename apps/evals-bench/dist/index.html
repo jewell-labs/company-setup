@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Company Evals & Model Routing — json-render</title>
+  <style>
+    :root {
+      --bg: #090b10;
+      --surface: #111520;
+      --surface-2: #171c2b;
+      --border: #252c40;
+      --text: #edf2ff;
+      --muted: #8b95b0;
+      --accent: #6366f1;
+      --accent-2: #22d3ee;
+      --good: #10b981;
+      --warn: #f59e0b;
+      --bad: #ef4444;
+      --radius: 12px;
+      --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: radial-gradient(circle at top right, #131a30 0%, var(--bg) 55%);
+      color: var(--text);
+      font-family: var(--font);
+      line-height: 1.45;
+      min-height: 100vh;
+    }
+    .wrap { max-width: 1280px; margin: 0 auto; padding: 24px 20px 64px; }
+    header {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
+      gap: 16px; padding-bottom: 20px; border-bottom: 1px solid var(--border); margin-bottom: 24px;
+    }
+    .brand h1 { margin: 0; font-size: 22px; font-weight: 700; letter-spacing: -0.02em; }
+    .brand p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
+    .header-right { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+    .live-pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
+      background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3);
+    }
+    .live-dot {
+      width: 8px; height: 8px; border-radius: 50%; background: #10b981;
+      box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); animation: pulse 1.8s infinite;
+    }
+    @keyframes pulse {
+      0% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.7); }
+      70% { box-shadow: 0 0 0 8px rgba(16, 185, 129, 0); }
+      100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0); }
+    }
+    .tabs {
+      display: inline-flex; background: var(--surface); border: 1px solid var(--border);
+      border-radius: 10px; padding: 4px; gap: 4px;
+    }
+    .tab-btn {
+      background: transparent; border: none; color: var(--muted); cursor: pointer;
+      padding: 7px 14px; border-radius: 7px; font-size: 13px; font-weight: 600;
+    }
+    .tab-btn.active { background: var(--accent); color: #fff; }
+    .kpi-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 14px; margin-bottom: 24px;
+    }
+    .kpi-card {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 16px 18px;
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+    .kpi-val { font-size: 28px; font-weight: 700; margin: 6px 0 4px; letter-spacing: -0.02em; }
+    .kpi-val.good { color: #34d399; }
+    .kpi-val.warn { color: #fbbf24; }
+    .kpi-val.bad { color: #f87171; }
+    .kpi-sub { font-size: 12px; color: var(--muted); }
+    .section {
+      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+      padding: 20px; margin-bottom: 20px;
+    }
+    .sec-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; }
+    .sec-head h2 { margin: 0; font-size: 16px; font-weight: 650; }
+    .sec-desc { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+    .badge {
+      font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px;
+      background: var(--surface-2); border: 1px solid var(--border); color: var(--accent-2);
+    }
+    .routing-grid {
+      display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px;
+    }
+    .route-card {
+      background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
+    }
+    .route-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+    .route-cat { font-family: var(--mono); font-size: 13px; font-weight: 600; }
+    .pill {
+      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: 0.04em;
+    }
+    .pill.local { background: rgba(16,185,129,0.16); color: #34d399; border: 1px solid rgba(16,185,129,0.35); }
+    .pill.cloud { background: rgba(99,102,241,0.16); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.35); }
+    .pill.pass { background: rgba(16,185,129,0.16); color: #34d399; }
+    .pill.fail { background: rgba(239,68,68,0.16); color: #f87171; }
+    .route-model { font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+    .route-reason { font-size: 12px; color: var(--muted); }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th {
+      text-align: left; color: var(--muted); font-weight: 600; font-size: 11px;
+      text-transform: uppercase; letter-spacing: 0.05em; padding: 10px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    td { padding: 10px 10px; border-bottom: 1px solid rgba(37,44,64,0.6); vertical-align: middle; }
+    tr:last-child td { border-bottom: none; }
+    .mono { font-family: var(--mono); font-size: 12px; }
+    .bar-track { width: 120px; height: 8px; background: #1e2538; border-radius: 999px; overflow: hidden; display: inline-block; vertical-align: middle; margin-right: 8px; }
+    .bar-fill { height: 100%; border-radius: 999px; }
+    .chart-wrap { overflow-x: auto; padding: 6px 0; }
+    .legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; font-size: 12px; color: var(--muted); }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .legend-dot { width: 10px; height: 10px; border-radius: 3px; }
+    .pg-grid { display: grid; grid-template-columns: 1fr 1.2fr; gap: 18px; }
+    @media (max-width: 900px) { .pg-grid { grid-template-columns: 1fr; } }
+    .form-row { margin-bottom: 12px; }
+    label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; font-weight: 600; }
+    input, select, textarea {
+      width: 100%; background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+      border-radius: 8px; padding: 9px 11px; font-size: 13px; font-family: var(--font);
+    }
+    textarea { font-family: var(--mono); min-height: 92px; resize: vertical; }
+    .btn-primary {
+      background: linear-gradient(135deg, #6366f1, #06b6d4); border: none; color: #fff;
+      font-weight: 700; padding: 10px 18px; border-radius: 9px; cursor: pointer; font-size: 13px;
+    }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+    .ndjson-box {
+      background: #06080d; border: 1px solid var(--border); border-radius: 10px;
+      padding: 14px; font-family: var(--mono); font-size: 12px; max-height: 420px;
+      overflow-y: auto; white-space: pre-wrap; word-break: break-word; color: #cbd5e1;
+    }
+    .empty { padding: 28px; text-align: center; color: var(--muted); font-size: 13px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="app" class="wrap">
+    <div class="empty">Connecting to Cloudflare Workers + vercel-labs/json-render stream...</div>
+  </div>
+
+  <script type="module">
+    /**
+     * Native vercel-labs/json-render Spec Renderer (zero-build ESM).
+     * Consumes `{ root, elements, state }` directly from `/api/ui/dashboard` and `/api/stream` (SSE).
+     */
+    const PALETTE = ["#6366f1", "#22d3ee", "#10b981", "#f59e0b", "#ec4899", "#a855f7"];
+    let currentTab = "dashboard";
+    let currentSpec = null;
+
+    function esc(v) {
+      return String(v ?? "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function fmtMs(ms) {
+      if (ms == null) return "—";
+      return ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.round(ms)}ms`;
+    }
+
+    function renderNode(spec, id) {
+      const el = spec.elements?.[id];
+      if (!el) return "";
+      const p = el.props || {};
+      const childrenHtml = (el.children || []).map((cid) => renderNode(spec, cid)).join("");
+
+      switch (el.type) {
+        case "DashboardShell": {
+          const dashSections = (el.children || [])
+            .filter((cid) => cid !== "playground-sec")
+            .map((cid) => renderNode(spec, cid))
+            .join("");
+          const pgSection = renderNode(spec, "playground-sec");
+          return `
+            <header>
+              <div class="brand">
+                <h1>${esc(p.title)}</h1>
+                <p>${esc(p.subtitle)} · <span class="mono">bench.${esc(p.domain)}</span></p>
+              </div>
+              <div class="header-right">
+                <span class="live-pill"><span class="live-dot"></span> SSE Streaming Live</span>
+                <div class="tabs">
+                  <button class="tab-btn ${currentTab === "dashboard" ? "active" : ""}" data-tab="dashboard">Dashboard</button>
+                  <button class="tab-btn ${currentTab === "playground" ? "active" : ""}" data-tab="playground">Live Playground</button>
+                </div>
+              </div>
+            </header>
+            <div id="view-dashboard" class="${currentTab === "dashboard" ? "" : "hidden"}">${dashSections}</div>
+            <div id="view-playground" class="${currentTab === "playground" ? "" : "hidden"}">${pgSection}</div>
+          `;
+        }
+
+        case "KpiGrid":
+          return `<div class="kpi-grid">${childrenHtml}</div>`;
+
+        case "KpiCard":
+          return `
+            <div class="kpi-card">
+              <div class="kpi-label">${esc(p.label)}</div>
+              <div class="kpi-val ${esc(p.tone || "")}">${esc(p.value)}</div>
+              <div class="kpi-sub">${esc(p.subtext)}</div>
+            </div>
+          `;
+
+        case "Section":
+          return `
+            <section class="section">
+              <div class="sec-head">
+                <div>
+                  <h2>${esc(p.title)}</h2>
+                  <div class="sec-desc">${esc(p.description)}</div>
+                </div>
+                ${p.badge ? `<span class="badge">${esc(p.badge)}</span>` : ""}
+              </div>
+              ${childrenHtml}
+            </section>
+          `;
+
+        case "RoutingMatrix": {
+          const list = p.decisions || [];
+          if (!list.length) return `<div class="empty">No eval runs recorded yet. Stream runs via <code>POST /api/runs</code> or use the Live Playground tab.</div>`;
+          return `<div class="routing-grid">${list
+            .map(
+              (d) => `
+              <div class="route-card">
+                <div class="route-top">
+                  <span class="route-cat">${esc(d.task_category)}</span>
+                  <span class="pill ${d.decision === "local" ? "local" : "cloud"}">${esc(d.decision)}</span>
+                </div>
+                <div class="route-model">${esc(d.recommended_model)}</div>
+                <div class="route-reason">${esc(d.reason)}</div>
+              </div>`
+            )
+            .join("")}</div>`;
+        }
+
+        case "CategoryBarChart": {
+          const series = p.series || [];
+          const models = p.models || [];
+          if (!series.length || !models.length) return `<div class="empty">No category data yet.</div>`;
+
+          const barW = 22;
+          const gap = 6;
+          const groupW = Math.max(70, models.length * (barW + gap) + 28);
+          const svgW = Math.max(520, series.length * groupW + 60);
+          const svgH = 220;
+          const chartH = 160;
+
+          const legend = models
+            .map((m, i) => `<span class="legend-item"><span class="legend-dot" style="background:${PALETTE[i % PALETTE.length]}"></span>${esc(m)}</span>`)
+            .join("");
+
+          let barsSvg = "";
+          for (const pct of [0, 25, 50, 75, 100]) {
+            const y = 16 + chartH - (pct / 100) * chartH;
+            barsSvg += `<line x1="40" y1="${y}" x2="${svgW - 10}" y2="${y}" stroke="#252c40" stroke-dasharray="3,3" />`;
+            barsSvg += `<text x="34" y="${y + 4}" text-anchor="end" fill="#8b95b0" font-size="10">${pct}%</text>`;
+          }
+
+          series.forEach((s, gi) => {
+            const gx = 52 + gi * groupW;
+            s.bars.forEach((b, mi) => {
+              if (b.passRate == null) return;
+              const h = Math.max(2, (b.passRate / 100) * chartH);
+              const x = gx + mi * (barW + gap);
+              const y = 16 + chartH - h;
+              const color = PALETTE[mi % PALETTE.length];
+              barsSvg += `<rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="4" fill="${color}"><title>${esc(b.model)} (${esc(s.category)}): ${b.passRate}% (${b.runs} runs)</title></rect>`;
+              barsSvg += `<text x="${x + barW / 2}" y="${y - 4}" text-anchor="middle" fill="#cbd5e1" font-size="9">${b.passRate}%</text>`;
+            });
+            barsSvg += `<text x="${gx + (models.length * (barW + gap)) / 2 - 4}" y="${svgH - 16}" text-anchor="middle" fill="#94a3b8" font-size="11">${esc(s.category)}</text>`;
+          });
+
+          return `
+            <div class="legend">${legend}</div>
+            <div class="chart-wrap">
+              <svg width="${svgW}" height="${svgH}" viewBox="0 0 ${svgW} ${svgH}" role="img" aria-label="Pass rate by task category">
+                ${barsSvg}
+              </svg>
+            </div>
+          `;
+        }
+
+        case "ModelLeaderboard": {
+          const rows = p.rows || [];
+          if (!rows.length) return `<div class="empty">No models benchmarked yet.</div>`;
+          return `
+            <div style="overflow-x:auto">
+              <table>
+                <thead><tr><th>Model</th><th>Provider</th><th>Runs</th><th>Pass Rate</th><th>p50 Duration</th><th>Avg TPS</th><th>Categories</th></tr></thead>
+                <tbody>
+                  ${rows
+                    .map((r) => {
+                      const color = r.passRate >= 85 ? "#10b981" : r.passRate >= 60 ? "#f59e0b" : "#ef4444";
+                      return `<tr>
+                        <td class="mono">${esc(r.model)}</td>
+                        <td><span class="pill ${r.provider === "omlx" ? "local" : "cloud"}">${esc(r.provider)}</span></td>
+                        <td>${r.runs}</td>
+                        <td>
+                          <span class="bar-track"><span class="bar-fill" style="width:${r.passRate}%;background:${color}"></span></span>
+                          <strong>${r.passRate}%</strong>
+                        </td>
+                        <td class="mono">${fmtMs(r.p50DurationMs)}</td>
+                        <td class="mono">${r.avgTps != null ? `${r.avgTps} tok/s` : "—"}</td>
+                        <td>${r.categories}</td>
+                      </tr>`;
+                    })
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+
+        case "LiveRunStream": {
+          const runs = p.runs || [];
+          if (!runs.length) return `<div class="empty">Waiting for live eval runs...</div>`;
+          return `
+            <div style="overflow-x:auto">
+              <table>
+                <thead><tr><th>Time</th><th>Status</th><th>Eval</th><th>Category</th><th>Model</th><th>Harness</th><th>Checks</th><th>Duration</th></tr></thead>
+                <tbody>
+                  ${runs
+                    .map(
+                      (r) => `<tr>
+                        <td class="mono">${esc((r.ts || "").replace("T", " ").slice(0, 19))}</td>
+                        <td><span class="pill ${r.passed ? "pass" : "fail"}">${r.passed ? "PASS" : "FAIL"}</span></td>
+                        <td class="mono">${esc(r.eval_id)}</td>
+                        <td class="mono">${esc(r.task_category)}</td>
+                        <td class="mono">${esc(r.model)}</td>
+                        <td>${esc(r.harness)}</td>
+                        <td class="mono">${r.checks_passed}/${r.checks_total}</td>
+                        <td class="mono">${fmtMs(r.duration_ms)}</td>
+                      </tr>`
+                    )
+                    .join("")}
+                </tbody>
+              </table>
+            </div>
+          `;
+        }
+
+        case "PlaygroundPanel": {
+          const suites = (p.suites || []).map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`).join("");
+          const models = (p.models || []).map((m) => `<option value="${esc(m)}">${esc(m)}</option>`).join("");
+          return `
+            <div class="pg-grid">
+              <form id="pg-form">
+                <div class="form-row">
+                  <label>Eval Suite</label>
+                  <select id="pg-suite">${suites}</select>
+                </div>
+                <div class="form-row">
+                  <label>Model</label>
+                  <input id="pg-model" list="pg-models-list" value="${esc((p.models || [])[0] || "Qwen3.5-9B-4bit")}" />
+                  <datalist id="pg-models-list">${models}</datalist>
+                </div>
+                <div class="form-row">
+                  <label>OpenAI-Compatible Endpoint URL</label>
+                  <input id="pg-endpoint" value="${esc(p.defaultEndpoint || "")}" placeholder="https://omlx.example.com/v1" />
+                </div>
+                <div class="form-row">
+                  <label>API Key / Token (optional)</label>
+                  <input id="pg-key" type="password" placeholder="cf-access or provider key" />
+                </div>
+                <div class="form-row">
+                  <label>Custom Prompt (used when Eval Suite = Custom)</label>
+                  <textarea id="pg-prompt" placeholder="Optional custom prompt..."></textarea>
+                </div>
+                <button id="pg-run-btn" class="btn-primary" type="submit">Run Live Eval &amp; Stream to D1</button>
+              </form>
+              <div>
+                <label>Live NDJSON Stream Output</label>
+                <div id="pg-stream" class="ndjson-box">Ready. Click "Run Live Eval &amp; Stream to D1" to execute and persist a live run.</div>
+              </div>
+            </div>
+          `;
+        }
+
+        default:
+          return childrenHtml;
+      }
+    }
+
+    function mountSpec(spec) {
+      currentSpec = spec;
+      const app = document.getElementById("app");
+      app.innerHTML = renderNode(spec, spec.root);
+
+      document.querySelectorAll(".tab-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          currentTab = btn.dataset.tab;
+          mountSpec(currentSpec);
+        });
+      });
+
+      const form = document.getElementById("pg-form");
+      if (form) {
+        form.addEventListener("submit", async (e) => {
+          e.preventDefault();
+          const btn = document.getElementById("pg-run-btn");
+          const out = document.getElementById("pg-stream");
+          btn.disabled = true;
+          out.textContent = "";
+
+          try {
+            const resp = await fetch("/api/playground/run", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({
+                suite: document.getElementById("pg-suite").value,
+                model: document.getElementById("pg-model").value,
+                endpoint_url: document.getElementById("pg-endpoint").value,
+                api_key: document.getElementById("pg-key").value || undefined,
+                prompt: document.getElementById("pg-prompt").value || undefined,
+              }),
+            });
+
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              out.textContent += decoder.decode(value, { stream: true });
+              out.scrollTop = out.scrollHeight;
+            }
+          } catch (err) {
+            out.textContent += `\n{"type":"error","detail":${JSON.stringify(String(err))}}\n`;
+          } finally {
+            btn.disabled = false;
+          }
+        });
+      }
+    }
+
+    async function bootstrap() {
+      const res = await fetch("/api/ui/dashboard");
+      const spec = await res.json();
+      mountSpec(spec);
+
+      const es = new EventSource("/api/stream");
+      es.addEventListener("spec_update", (ev) => {
+        try {
+          const next = JSON.parse(ev.data);
+          // Only auto-rerender dashboard view so we don't clobber active Playground form input
+          if (currentTab === "dashboard") mountSpec(next);
+          else currentSpec = next;
+        } catch {}
+      });
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>

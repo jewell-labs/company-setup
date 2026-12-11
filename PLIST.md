@@ -194,7 +194,7 @@ LaunchDaemon `/Library/LaunchDaemons/com.{company}.omlx.plist`:
 
 ### E. Cloudflare Tunnel (`com.{company}.{host}-tunnel.plist`)
 
-`scripts/access-ssh-setup.py` (from `CLOUDFLARE.md`) installs a per-user LaunchAgent by default so it runs without `sudo`. For an always-on headless host that must come online before any user logs in, promote the tunnel to a system LaunchDaemon using the same runner script (`~/.config/{company}/{host}-ssh/run-tunnel.sh`):
+`scripts/access-ssh-setup.js` (from `CLOUDFLARE.md`) installs a per-user LaunchAgent by default so it runs without `sudo`. For an always-on headless host that must come online before any user logs in, promote the tunnel to a system LaunchDaemon using the same runner script (`~/.config/{company}/{host}-ssh/run-tunnel.sh`):
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>

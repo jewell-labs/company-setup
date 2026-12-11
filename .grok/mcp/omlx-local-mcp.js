@@ -14,16 +14,18 @@
  *   GROK_BIN        Path to grok CLI binary (default: auto-detected)
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { extname, join, resolve, sep } from "node:path";
+import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "./systemone.js";
 
 const SERVER_NAME = "omlx-local";
-const SERVER_VERSION = "0.2.0";
+const SERVER_VERSION = "0.3.0";
 const PROTOCOL_VERSION = "2024-11-05";
 
 const OMLX_BASE_URL = (process.env.OMLX_BASE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 const OMLX_API_KEY = process.env.OMLX_API_KEY || "cf-access";
+const COMPANY_EVALS_URL = (process.env.COMPANY_EVALS_URL || "").replace(/\/+$/, "");
 
 const OMLX_TO_GROK_ID = {
   "Qwen3.5-9B-4bit": "omlx-qwen3.5-9b",
@@ -181,7 +183,8 @@ async function toolRunLocalCoder(args) {
     model,
     "--cwd",
     cwd,
-    "--always-approve",
+    "--permission-mode",
+    "bypassPermissions",
     "--no-subagents",
     "--no-memory",
     "--max-turns",
@@ -225,6 +228,216 @@ async function toolRunLocalCoder(args) {
     stdout: stdout.slice(-12000),
     stderr: stderr.slice(-4000),
   };
+}
+
+const DENIED_SECRET_DIRS = [
+  join(homedir(), ".ssh"),
+  join(homedir(), ".grok"),
+  join(homedir(), ".omlx"),
+  join(homedir(), ".aws"),
+  join(homedir(), ".gnupg"),
+  join(homedir(), ".cloudflared"),
+  join(homedir(), ".config"),
+  join(homedir(), ".kube"),
+];
+
+const DENIED_SECRET_BASENAME_RE =
+  /^(\.env(\..+)?|.*\.local\..+|.*\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|id_(rsa|ed25519|ecdsa)(\.pub)?)$/i;
+
+function isSubpath(parent, child) {
+  return child === parent || child.startsWith(parent + sep);
+}
+
+function isDeniedSecretPath(candidatePath) {
+  const base = candidatePath.split(sep).pop() || "";
+  if (DENIED_SECRET_BASENAME_RE.test(base)) return true;
+  for (const denied of DENIED_SECRET_DIRS) {
+    let realDenied = denied;
+    try { realDenied = realpathSync(denied); } catch {}
+    if (isSubpath(denied, candidatePath) || isSubpath(realDenied, candidatePath)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Confine local file reads in MCP tools strictly inside an explicit workspace root
+ * (never $HOME or `/`), checking lexical confinement and secret denylists BEFORE
+ * probing filesystem existence to prevent secret leakage and existence oracles.
+ */
+function resolveSafeLocalFile(inputPath) {
+  const rawRoot = process.env.OMLX_ALLOWED_ROOT || process.cwd();
+  const allowedRoot = realpathSync(rawRoot);
+  const realHome = realpathSync(homedir());
+  if (allowedRoot === "/" || allowedRoot === realHome) {
+    throw new Error("Refusing local file read when workspace root is $HOME or '/'; set OMLX_ALLOWED_ROOT to a project directory.");
+  }
+
+  const candidateAbs = resolve(allowedRoot, String(inputPath));
+  if (!isSubpath(allowedRoot, candidateAbs) || isDeniedSecretPath(candidateAbs)) {
+    throw new Error(`Access denied for path: ${inputPath}`);
+  }
+  if (!existsSync(candidateAbs)) {
+    throw new Error(`Access denied or file not found: ${inputPath}`);
+  }
+
+  const realFile = realpathSync(candidateAbs);
+  if (!isSubpath(allowedRoot, realFile) || isDeniedSecretPath(realFile)) {
+    throw new Error(`Access denied for path: ${inputPath}`);
+  }
+  if (!statSync(realFile).isFile()) throw new Error(`Not a regular file: ${inputPath}`);
+  return realFile;
+}
+
+function encodeImageInput(img) {
+  if (!img || typeof img !== "string") return null;
+  if (img.startsWith("data:")) return img;
+  if (img.startsWith("http://") || img.startsWith("https://")) {
+    throw new Error("Remote image URLs are disabled; pass a data URI or a workspace-local image file path.");
+  }
+  const safePath = resolveSafeLocalFile(img);
+  const ext = extname(safePath).toLowerCase();
+  const mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
+  const b64 = readFileSync(safePath).toString("base64");
+  return `data:${mime};base64,${b64}`;
+}
+
+function formatDocumentInputs(documents = []) {
+  const blocks = [];
+  for (const doc of documents) {
+    if (!doc) continue;
+    if (typeof doc === "string") {
+      // Plain strings are always treated as inline document text (no filesystem existence probing).
+      // Callers wishing to read a workspace-local file must pass `{ path: "..." }`.
+      blocks.push(doc);
+    } else if (typeof doc === "object") {
+      const title = doc.title || doc.path || "Document";
+      let content = doc.content ?? "";
+      if (!content && doc.path) {
+        const safePath = resolveSafeLocalFile(doc.path);
+        content = readFileSync(safePath, "utf8").slice(0, 32000);
+      }
+      if (content) blocks.push(`--- ${title} ---\n${content}`);
+    }
+  }
+  return blocks;
+}
+
+async function toolDecideMultimodal(args) {
+  const questions = args.questions;
+  if (!questions || typeof questions !== "object" || Object.keys(questions).length === 0) {
+    throw new Error("questions object (noul/choice/score) is required.");
+  }
+  const images = (Array.isArray(args.images) ? args.images : []).map(encodeImageInput).filter(Boolean);
+  const docBlocks = formatDocumentInputs(Array.isArray(args.documents) ? args.documents : []);
+  const state = buildMultimodalState(args.text, docBlocks);
+
+  const hasVision = images.length > 0;
+  const pool = hasVision ? SYSTEM_ONE_MODELS.multimodal : SYSTEM_ONE_MODELS.text;
+  const models = args.ensemble ? pool.slice(0, 2) : [String(args.model || pool[0])];
+
+  const t0 = performance.now();
+  const perModel = await Promise.all(
+    models.map(async (model) => {
+      const mt0 = performance.now();
+      const body = { model, state, questions };
+      if (hasVision) body.images = images;
+      try {
+        const res = await omlxRequest("POST", "/v1/systemone", body, 60000);
+        return {
+          model,
+          ok: true,
+          duration_ms: Math.round(performance.now() - mt0),
+          answers: res.answers,
+          usage: res.usage,
+        };
+      } catch (err) {
+        return { model, ok: false, duration_ms: Math.round(performance.now() - mt0), error: String(err?.message || err) };
+      }
+    })
+  );
+
+  return {
+    ok: perModel.some((r) => r.ok),
+    multimodal: { text: Boolean(args.text), documents: docBlocks.length, images: images.length },
+    models_used: models,
+    ensemble: Boolean(args.ensemble),
+    duration_ms: Math.round(performance.now() - t0),
+    answers: mergeSystemOneConsensus(perModel),
+    per_model: perModel,
+  };
+}
+
+function isDisallowedRemoteHost(hostname) {
+  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (h.includes(":") || !h.includes(".")) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
+    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function toolRecommendModel(args) {
+  const taskCategory = String(args.task_category || "scoped-edit");
+  if (!COMPANY_EVALS_URL) {
+    if (args.evals_url) {
+      throw new Error("Arbitrary evals_url is disabled when COMPANY_EVALS_URL is not configured.");
+    }
+    return {
+      decision: "cloud",
+      recommended_model: "default",
+      reason: "COMPANY_EVALS_URL not configured (enable Cloudflare evals via `bun setup.js evals`)",
+    };
+  }
+
+  let configured;
+  try {
+    configured = new URL(COMPANY_EVALS_URL);
+  } catch {
+    throw new Error("Invalid configured COMPANY_EVALS_URL");
+  }
+  if (configured.protocol !== "https:" || configured.username || configured.password || isDisallowedRemoteHost(configured.hostname)) {
+    throw new Error("Configured COMPANY_EVALS_URL must be a public https:// URL without embedded credentials");
+  }
+
+  if (args.evals_url) {
+    let supplied;
+    try {
+      supplied = new URL(String(args.evals_url));
+    } catch {
+      throw new Error("Invalid evals_url");
+    }
+    if (
+      supplied.protocol !== "https:" ||
+      supplied.username ||
+      supplied.password ||
+      supplied.search ||
+      supplied.hash ||
+      isDisallowedRemoteHost(supplied.hostname) ||
+      supplied.origin !== configured.origin
+    ) {
+      throw new Error("evals_url must exactly match configured COMPANY_EVALS_URL origin without query/hash");
+    }
+  }
+
+  const headers = {};
+  const ingestToken = (process.env.EVALS_INGEST_TOKEN || "").trim();
+  if (ingestToken) headers.authorization = `Bearer ${ingestToken}`;
+
+  const resp = await fetch(`${configured.origin}/api/recommend?task_category=${encodeURIComponent(taskCategory)}`, {
+    headers,
+    redirect: "manual",
+    signal: AbortSignal.timeout(8000),
+  });
+  if (resp.status >= 300 && resp.status < 400) throw new Error(`Cloudflare evals router returned unexpected redirect HTTP ${resp.status}`);
+  if (!resp.ok) throw new Error(`Cloudflare evals router returned HTTP ${resp.status}`);
+  return await resp.json();
 }
 
 const TOOLS_SPEC = [
@@ -288,6 +501,62 @@ const TOOLS_SPEC = [
       additionalProperties: false,
     },
   },
+  {
+    name: "decide_multimodal",
+    description:
+      "Run fast SystemOne typed decisions (noul yes/no, choice, score) over text, documents (inline or local file paths), and images (data URIs, URLs, or local PNG/JPG/WEBP paths) using local oMLX SystemOne models (clef-flash-4bit, Qwen3.5-9B-4bit, OpenJev-Flash-9B-MLX-4bit). Set ensemble=true to run 2 models in parallel and return consensus probabilities.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "Primary text/state context to evaluate." },
+        documents: {
+          type: "array",
+          description: "Array of document strings, local file paths, or {title, content, path} objects.",
+          items: {},
+        },
+        images: {
+          type: "array",
+          description: "Array of image data URIs, URLs, or local PNG/JPG/WEBP file paths.",
+          items: { type: "string" },
+        },
+        questions: {
+          type: "object",
+          description: "Map of question names to SystemOneQuestion objects ({type: 'noul'|'choice'|'score', instructions, criteria}).",
+        },
+        model: {
+          type: "string",
+          description: "Optional explicit SystemOne model (default: clef-flash-4bit for vision, OpenJev-Flash-9B-MLX-4bit for text/docs).",
+        },
+        ensemble: {
+          type: "boolean",
+          description: "Run 2 SystemOne models in parallel and return averaged consensus probabilities (default: false).",
+          default: false,
+        },
+      },
+      required: ["questions"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "recommend_model",
+    description:
+      "Query the Cloudflare Evals routing API (GET /api/recommend) to decide whether a local oMLX model qualifies for a task_category (pass >= 85%, N >= 3, Wilson 90% LB >= 60%) or should escalate to cloud.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task_category: {
+          type: "string",
+          description: "Task category (e.g. 'vague-script', 'rule-edit', 'scoped-edit', 'spa-scaffold', 'security-audit').",
+        },
+        evals_url: {
+          type: "string",
+          description: "Optional override for Cloudflare evals URL (defaults to COMPANY_EVALS_URL env).",
+        },
+      },
+      required: ["task_category"],
+      additionalProperties: false,
+    },
+  },
 ];
 
 const TOOL_HANDLERS = {
@@ -295,6 +564,8 @@ const TOOL_HANDLERS = {
   load_local_model: toolLoadLocalModel,
   unload_local_model: toolUnloadLocalModel,
   run_local_coder: toolRunLocalCoder,
+  decide_multimodal: toolDecideMultimodal,
+  recommend_model: toolRecommendModel,
 };
 
 const RESOURCES_SPEC = [
@@ -391,19 +662,74 @@ async function runStdio() {
   }
 }
 
+function timingSafeEqualStr(a, b) {
+  const enc = new TextEncoder();
+  const ba = enc.encode(String(a));
+  const bb = enc.encode(String(b));
+  if (ba.byteLength !== bb.byteLength) return false;
+  let diff = 0;
+  for (let i = 0; i < ba.byteLength; i++) diff |= ba[i] ^ bb[i];
+  return diff === 0;
+}
+
 function runHttp(host, port) {
+  const expectedToken = (process.env.MCP_HTTP_TOKEN || "").trim();
+  if (!expectedToken) {
+    console.error(`[${SERVER_NAME}] Refusing --http mode without MCP_HTTP_TOKEN set (fail-closed).`);
+    process.exit(1);
+  }
+
+  const allowedHosts = new Set([
+    `${host}:${port}`,
+    `127.0.0.1:${port}`,
+    `localhost:${port}`,
+    `[::1]:${port}`,
+  ]);
+  const allowedOrigins = new Set(
+    String(process.env.MCP_ALLOWED_ORIGINS || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  );
+  const MAX_HTTP_BODY_BYTES = 256 * 1024;
+
   Bun.serve({
     hostname: host,
     port,
     async fetch(req) {
+      const hostHdr = (req.headers.get("host") || "").toLowerCase();
+      if (!allowedHosts.has(hostHdr)) {
+        return Response.json({ error: "Invalid Host header" }, { status: 403 });
+      }
+      const origin = req.headers.get("origin");
+      if (origin && !allowedOrigins.has(origin)) {
+        return Response.json({ error: "Disallowed Origin" }, { status: 403 });
+      }
+
       const url = new URL(req.url);
       if (req.method === "GET" && url.pathname === "/health") {
         return Response.json({ status: "ok", server: SERVER_NAME, version: SERVER_VERSION });
       }
       if (req.method === "POST" && (url.pathname === "/mcp" || url.pathname === "/")) {
+        const auth = req.headers.get("authorization") || "";
+        if (!timingSafeEqualStr(auth, `Bearer ${expectedToken}`)) {
+          return Response.json({ error: "Unauthorized" }, { status: 401 });
+        }
+        const ct = (req.headers.get("content-type") || "").toLowerCase();
+        if (!ct.startsWith("application/json")) {
+          return Response.json({ error: "Content-Type must be application/json" }, { status: 415 });
+        }
+        const cl = Number(req.headers.get("content-length"));
+        if (Number.isFinite(cl) && cl > MAX_HTTP_BODY_BYTES) {
+          return Response.json({ error: "Payload too large" }, { status: 413 });
+        }
         let msg;
         try {
-          msg = await req.json();
+          const text = await req.text();
+          if (new TextEncoder().encode(text).byteLength > MAX_HTTP_BODY_BYTES) {
+            return Response.json({ error: "Payload too large" }, { status: 413 });
+          }
+          msg = JSON.parse(text);
         } catch (e) {
           return Response.json(
             { jsonrpc: "2.0", id: null, error: { code: -32700, message: String(e) } },
@@ -417,7 +743,7 @@ function runHttp(host, port) {
       return new Response("Not Found", { status: 404 });
     },
   });
-  console.error(`[${SERVER_NAME}] Streamable HTTP MCP listening on http://${host}:${port}/mcp`);
+  console.error(`[${SERVER_NAME}] Streamable HTTP MCP listening on http://${host}:${port}/mcp (bearer auth required)`);
 }
 
 const args = process.argv.slice(2);

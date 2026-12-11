@@ -1,4 +1,4 @@
-# Deterministic Grok Build configuration managed by jewell-labs/company-setup.
+# Deterministic Grok Build configuration managed by company-setup.
 # Works identically across personal and company accounts and across both
 # the always-on Mac Studio host (loopback 127.0.0.1:8000) and client Macs
 # (via SSH LocalForward 127.0.0.1:8000 over Cloudflare Access short-lived SSH certs).
@@ -46,9 +46,21 @@ allow = [
   # Bun + JS runtime & tooling (primary stack)
   "Bash(bun *)",
   "Bash(bunx *)",
-  "Bash(node --version)",
+  "Bash(oxlint *)",
 
-  # Git: full local worktree, branch, rebase, commit, and feature-branch push workflow
+  # Semantic VCS & entity-level code intelligence (Ataraxy-Labs/sem — local only)
+  "Bash(sem diff*)",
+  "Bash(sem find*)",
+  "Bash(sem grep*)",
+  "Bash(sem impact*)",
+  "Bash(sem certify*)",
+  "Bash(sem history*)",
+  "Bash(sem graph*)",
+  "Bash(sem check*)",
+  "Bash(sem promises*)",
+  "Bash(sem --version)",
+
+  # Git: full local worktree, branch, rebase, commit, merge-tree, notes, and feature-branch push workflow
   "Bash(git status*)",
   "Bash(git diff*)",
   "Bash(git log*)",
@@ -59,6 +71,8 @@ allow = [
   "Bash(git remote -v*)",
   "Bash(git remote get-url*)",
   "Bash(git merge-base*)",
+  "Bash(git merge-tree*)",
+  "Bash(git notes*)",
   "Bash(git config --get*)",
   "Bash(git config --list*)",
   "Bash(git worktree *)",
@@ -114,6 +128,8 @@ ask = [
   "Bash(git push * master*)",
 
   # High-impact PR / repo / system actions
+  "Bash(sem cloud *)",
+  "Bash(sem config setup*)",
   "Bash(gh pr merge*)",
   "Bash(gh pr close*)",
   "Bash(gh release *)",
@@ -132,10 +148,16 @@ ask = [
 ]
 
 deny = [
-  # Enforce Bun + JS only (no Python/uv/pip)
+  # Enforce Bun + JS only (never use python3, node, pnpm, yarn, uv, pip)
   "Bash(python *)",
   "Bash(python3 *)",
   "Bash(/usr/bin/python3 *)",
+  "Bash(node *)",
+  "Bash(node)",
+  "Bash(pnpm *)",
+  "Bash(pnpm)",
+  "Bash(yarn *)",
+  "Bash(yarn)",
   "Bash(uv *)",
   "Bash(pip *)",
   "Bash(pip3 *)",

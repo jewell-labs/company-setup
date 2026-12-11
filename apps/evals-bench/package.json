@@ -1,0 +1,10 @@
+{
+  "name": "company-evals-bench",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Cloudflare Workers + SQLite Durable Object + vercel-labs/json-render live evals dashboard, streaming ingest, runtime model router, multimodal SystemOne decisions, and live playground.",
+  "scripts": {
+    "dev": "bunx wrangler dev",
+    "deploy": "bun deploy.js"
+  }
+}

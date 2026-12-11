@@ -2,7 +2,7 @@
 
 One playbook for any **company**: one Cloudflare account, one apex zone, one Zero Trust team. Product accounts stay separate and keep their own tokens.
 
-The primary entrypoint is [`setup.sh`](setup.sh) (`setup.sh host` / `setup.sh client` / `setup.sh verify`), backed by [`scripts/access-ssh-setup.py`](scripts/access-ssh-setup.py): a remotely managed tunnel, proxied CNAME(s), self-hosted Access app(s), and Access short-lived SSH certificates. No origin cert, no local ingress file, no static SSH keys.
+The primary entrypoint is [`setup.js`](setup.js) (`bun setup.js host` / `bun setup.js client` / `bun setup.js verify`, with [`setup.sh`](setup.sh) as a thin Bun bootstrap shim), backed by [`scripts/access-ssh-setup.js`](scripts/access-ssh-setup.js): a remotely managed tunnel, proxied CNAME(s), self-hosted Access app(s), and Access short-lived SSH certificates. No origin cert, no local ingress file, no static SSH keys.
 
 Replace placeholders throughout:
 
@@ -25,7 +25,7 @@ Published SSH hostname: `{host}.{apex}`.
 - **Account** — Cloudflare account that owns the apex zone and Zero Trust team.
 - **Apex zone** — `{apex}` on Cloudflare DNS.
 - **Zero Trust team** — auth domain `https://{team}.cloudflareaccess.com`.
-- **Naming** — tunnel `{host}-ssh`, Access app `{host}-ssh`, system LaunchDaemon `com.{company}.{host}-tunnel` (or standalone per-user LaunchAgent `com.{company}.{host}-ssh-tunnel` when running `access-ssh-setup.py` without `SKIP_LAUNCHAGENT=1`), config dir `~/.config/{company}/{host}-ssh/`.
+- **Naming** — tunnel `{host}-ssh`, Access app `{host}-ssh`, system LaunchDaemon `com.{company}.{host}-tunnel` (or standalone per-user LaunchAgent `com.{company}.{host}-ssh-tunnel` when running `access-ssh-setup.js` without `SKIP_LAUNCHAGENT=1`), config dir `~/.config/{company}/{host}-ssh/`.
 
 WARP / Mesh is optional and separate. Company SSH must work with **Access + cloudflared only**. Do not require WARP for `{host}.{apex}`.
 
@@ -37,7 +37,7 @@ Multiple companies can share the same machines without overwriting each other's 
 
 - **`companies.local.json`** (gitignored; copy from [`companies.example.json`](companies.example.json)) declares each company's `slug`, `apex`, `team`, `mode` (`ssh` or `access`), `session_duration` (`720h`), `keychain_service` (`<company>-cf-admin`), and optional `ssh_alias` / `apps`.
 - **App-only companies (`access` mode)**: run `bun setup.js access --company <slug> [--ssh-alias studio]` to verify `cloudflared`, check Keychain `<company>-cf-admin` (by name only), install `~/.local/bin/<company>-access-logout` (removes only that company's `~/.cloudflared` tokens), and check cached app tokens — with **no new tunnel** and reusing existing SSH hosts.
-- **CA merge**: `scripts/access-ssh-setup.py` appends new Access SSH CAs to `/etc/ssh/cloudflare-access-ca.pub` instead of overwriting, keeping existing company CAs intact.
+- **CA merge**: `scripts/access-ssh-setup.js` appends new Access SSH CAs to `/etc/ssh/cloudflare-access-ca.pub` instead of overwriting, keeping existing company CAs intact.
 
 ---
 
@@ -79,15 +79,15 @@ Read:
 security find-generic-password -s '{company}-cf-admin' -a "$(id -un)" -w
 ```
 
-Set the Zero Trust **global** session duration to 1 month (`720h`, Zero Trust → Settings → Authentication). That is the ceiling for minting a new app JWT without another IdP login. `scripts/access-ssh-setup.py` sets this automatically when the token has `Access: Organizations: Edit`, sets each Access app session to 1 month (`720h`), and turns the binding cookie **off** (required for `cloudflared` header auth).
+Set the Zero Trust **global** session duration to 1 month (`720h`, Zero Trust → Settings → Authentication). That is the ceiling for minting a new app JWT without another IdP login. `scripts/access-ssh-setup.js` sets this automatically when the token has `Access: Organizations: Edit`, sets each Access app session to 1 month (`720h`), and turns the binding cookie **off** (required for `cloudflared` header auth).
 
 ---
 
 ## Server
 
-For an always-on headless Mac, prefer running `./setup.sh host` (see [`README.md`](README.md)), which invokes `scripts/access-ssh-setup.py` with `SKIP_LAUNCHAGENT=1`, installs the system LaunchDaemons per [`PLIST.md`](PLIST.md), and verifies everything end-to-end.
+For an always-on headless Mac, prefer running `bun setup.js host` (see [`README.md`](README.md)), which invokes `scripts/access-ssh-setup.js` with `SKIP_LAUNCHAGENT=1`, installs the system LaunchDaemons per [`PLIST.md`](PLIST.md), and verifies everything end-to-end.
 
-To run `scripts/access-ssh-setup.py` directly on a machine with Remote Login enabled and `cloudflared` installed (`brew install cloudflared`):
+To run `scripts/access-ssh-setup.js` directly on a machine with Remote Login enabled and `cloudflared` installed (`brew install cloudflared`):
 
 ```bash
 export COMPANY='{company}'
@@ -102,7 +102,7 @@ export EMAILS='{emails}'
 # export OMLX_HOST='omlx'
 # export OMLX_PORT='8000'
 # export SKIP_LAUNCHAGENT='1'   # when promoting tunnel to a system LaunchDaemon
-python3 scripts/access-ssh-setup.py
+bun scripts/access-ssh-setup.js --format text
 ```
 
 The script is idempotent. It reads `{company}-cf-admin` from Keychain and:
@@ -139,7 +139,7 @@ That writes:
 
 ## Client
 
-Prefer running `./setup.sh client` (see [`README.md`](README.md)), or manually add to `~/.ssh/config` on any machine with `cloudflared` installed (keeping any global `KexAlgorithms` line above `Host`/`Match` blocks):
+Prefer running `bun setup.js client` (see [`README.md`](README.md)), or manually add to `~/.ssh/config` on any machine with `cloudflared` installed (keeping any global `KexAlgorithms` line above `Host`/`Match` blocks):
 
 ```sshconfig
 KexAlgorithms ^mlkem768x25519-sha256,sntrup761x25519-sha512

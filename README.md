@@ -1,8 +1,13 @@
 # company-setup
 
-Single-repo bootstrap, configuration, verification, and playbooks for standing up a **company** (shared Cloudflare account, zone, and Zero Trust team), its always-on macOS host (**Mac Studio**), client Macs (**MacBook Pro**), and a **deterministic Grok Build + local oMLX + MCP** developer environment.
+Public, generic, forkable single-repo bootstrap, configuration, verification, and playbooks for standing up **any company** (whether starting from zero or syncing an already-operating team) — shared Cloudflare account, zone, and Zero Trust team, always-on macOS hosts, client Macs, and a **deterministic `.agents/` + Grok Build + local oMLX + MCP** developer environment.
 
-All scripts and tooling standardize on **Bun + JavaScript** (`setup.js`, hooks, and MCP servers). macOS system Python (`/usr/bin/python3`) is noted in `versions.json` as **do not use**.
+## Public Template Philosophy & Local Overrides
+
+- **Designed for anyone to extend, rename, or fork:** Every tracked file in this repository is 100% generic — no PII, no secrets, no hardcoded user paths, and no company-specific identifiers. A pre-commit hook (`.githooks/pre-commit` → `bun scripts/pre-commit-check.js --staged`) enforces this automatically on every commit.
+- **Feed your own company config locally:** Put your company's slug, apex domain, Zero Trust team, and multi-company entries in gitignored `config.local.toml` and `companies.local.json` (copied from `companies.example.json`). Running `bun setup.js` reads your local config and syncs your hosts and coding agents (`.grok`, `.claude`, `.pi`, `.cursor`) so every host and agent follows the exact same rules.
+
+All scripts and tooling standardize on **Bun + JavaScript** (`setup.js`, hooks, evals, and MCP servers). macOS system Python (`/usr/bin/python3`), `node`, and `pnpm` are blocked by policy.
 
 ---
 
@@ -58,7 +63,7 @@ bun setup.js verify --role client --non-interactive
 After running `bun setup.js grok` (or `host` / `client`), running `grok` from **any directory** — inside a Git repo, a worktree, or a non-Git folder like `/tmp` — works immediately with zero extra steps:
 
 1. **Deterministic Lockdown (`.grok/config.toml`):**
-   - Disables remote `[managed_mcps]`, console `managed_config`, and external Cursor/Claude/Codex compatibility imports so every account (`@jewell-labs.com` or personal) behaves identically.
+   - Disables remote `[managed_mcps]`, console `managed_config`, and external Cursor/Claude/Codex compatibility imports so every account (`@acme.example` or personal) behaves identically.
 2. **Worktree-First `[permission]` Rules (`permission_mode = "auto"`):**
    - **`allow`**: `bun`, `bunx`, local Git worktree/branch/commit/rebase/feature-branch `git push` (including `--force-with-lease`), and `gh pr` read/create/edit/comment/review commands.
    - **`ask`**: pushing directly to `main`/`master`, `gh pr merge`/`close`, `brew`/`npm -g`, `launchctl`, `ssh`/`scp`, `rm`, `sudo`.
@@ -73,9 +78,9 @@ After running `bun setup.js grok` (or `host` / `client`), running `grok` from **
 
 ## Local oMLX & MCP (`stdio` + Cloudflare Streamable HTTP / `mcpfs`)
 
-### 1. oMLX Dashboard, Chat UI & API (`https://omlx.jewell-labs.com`)
+### 1. oMLX Dashboard, Chat UI & API (`https://omlx.acme.example`)
 
-- **Web Dashboard & Chat UI:** Open [`https://omlx.jewell-labs.com`](https://omlx.jewell-labs.com) (automatically redirects `/` → `/admin/dashboard` behind Cloudflare Access SSO for `@jewell-labs.com` and approved emails).
+- **Web Dashboard & Chat UI:** Open `https://omlx.acme.example` (automatically redirects `/` → `/admin/dashboard` behind Cloudflare Access SSO for `@acme.example` and approved emails).
 - **Local Loopback Access:**
   - On **Mac Studio**: oMLX binds loopback-only at `http://127.0.0.1:8000/v1` (and `https://omlx.localhost` via `portless`).
   - On **MacBook Pro**: `ssh studio` automatically forwards `127.0.0.1:8000` over `ControlMaster` + Cloudflare Access SSH, so `http://127.0.0.1:8000/v1` works identically on both machines.
@@ -90,20 +95,20 @@ Pure Bun JS JSON-RPC 2.0 MCP server exposing `list_local_models`, `load_local_mo
   mcpfs-fusefs mount stdio:// /tmp/mcp -- /opt/homebrew/bin/bun ~/.grok/mcp/omlx-local-mcp.js
   ```
 - **Cloudflare-Hosted Streamable HTTP (`/mcp`) for Remote `openai/mcpfs`:**
-  - Mac Studio runs `omlx-local-mcp.js --http --host 127.0.0.1 --port 8010` via LaunchAgent `com.jewell-labs.omlx-mcp`.
-  - Cloudflare Tunnel routes `https://omlx.jewell-labs.com/mcp` → `http://127.0.0.1:8010` behind the `oMLX` Cloudflare Access OAuth app (with Dynamic Client Registration enabled):
+  - Mac Studio runs `omlx-local-mcp.js --http --host 127.0.0.1 --port 8010` via LaunchAgent `com.<company>.omlx-mcp`.
+  - Cloudflare Tunnel routes `https://omlx.acme.example/mcp` → `http://127.0.0.1:8010` behind the `oMLX` Cloudflare Access OAuth app (with Dynamic Client Registration enabled):
   ```bash
-  mcpfs-fusefs mount https://omlx.jewell-labs.com/mcp /tmp/mcp
+  mcpfs-fusefs mount https://omlx.acme.example/mcp /tmp/mcp
   ```
 
 ---
 
 ## Bi-Directional SSH (`studio` ↔ `mbp`)
 
-- **`mbp` → `studio`**: `ssh studio` (`studio.jewell-labs.com` via Cloudflare Access short-lived SSH certs + `LocalForward 127.0.0.1:8000` + `ControlMaster`).
+- **`mbp` → `studio`**: `ssh studio` (`studio.acme.example` via Cloudflare Access short-lived SSH certs + `LocalForward 127.0.0.1:8000` + `ControlMaster`).
 - **`studio` → `mbp`**:
-  - Over Cloudflare Access from anywhere: `ssh mbp` (`mbp.jewell-labs.com`, served by `com.cloudflare.cloudflared-mbp` LaunchAgent using `--token-file ~/.cloudflared/mbp-tunnel.token`).
-  - Over same-LAN IPv4: `ssh mbp.local` (`Tylers-MacBook-Pro.local`, `AddressFamily inet`).
+  - Over Cloudflare Access from anywhere: `ssh mbp` (`mbp.acme.example`, served by `com.cloudflare.cloudflared-mbp` LaunchAgent using `--token-file ~/.cloudflared/mbp-tunnel.token`).
+  - Over same-LAN IPv4: `ssh mbp.local` (`<laptop-hostname>.local`, `AddressFamily inet`).
 
 ---
 
@@ -138,7 +143,7 @@ For a company whose apps are behind Cloudflare Access but that does not need a n
 
 ### CA merge for SSH
 
-[`scripts/access-ssh-setup.py`](scripts/access-ssh-setup.py) appends a new company's Access SSH CA to `/etc/ssh/cloudflare-access-ca.pub` when that CA line is not already present. It does not overwrite the file, so existing company CAs stay in place.
+[`scripts/access-ssh-setup.js`](scripts/access-ssh-setup.js) appends a new company's Access SSH CA to `/etc/ssh/cloudflare-access-ca.pub` when that CA line is not already present. It does not overwrite the file, so existing company CAs stay in place.
 
 See [`CLOUDFLARE.md`](CLOUDFLARE.md#multi-company-support-companieslocaljson--access-mode) for the Cloudflare side.
 
@@ -151,14 +156,14 @@ See [`CLOUDFLARE.md`](CLOUDFLARE.md#multi-company-support-companieslocaljson--ac
 | [`setup.js`](setup.js) | Pure Bun JS installer & verifier (`host`, `client`, `access`, `grok`, `verify`) |
 | [`config.toml`](config.toml) | Zero-comment structured company & machine configuration |
 | [`companies.example.json`](companies.example.json) | Example multi-company registry (copy to gitignored `companies.local.json`) |
-| [`scripts/access-ssh-setup.py`](scripts/access-ssh-setup.py) | Access SSH CA setup; merges new CAs into `/etc/ssh/cloudflare-access-ca.pub` |
+| [`scripts/access-ssh-setup.js`](scripts/access-ssh-setup.js) | Pure Bun Access SSH CA setup (typed NDJSON); merges new CAs into `/etc/ssh/cloudflare-access-ca.pub` |
 | [`versions.json`](versions.json) | Static package version lockfile & Bun-only runtime policy |
 | [`.grok/config.toml`](.grok/config.toml) | Deterministic Grok Build config, `[permission]` rules, `[ui.status_line]`, oMLX models & MCP |
 | [`.grok/mcp/omlx-local-mcp.js`](.grok/mcp/omlx-local-mcp.js) | Pure Bun JS MCP server (`stdio` + Streamable HTTP `--http`) |
 | [`.grok/hooks/check-versions.js`](.grok/hooks/check-versions.js) | `SessionStart` hook checking installed versions vs `versions.json` & upstream |
 | [`.grok/hooks/repo-context.js`](.grok/hooks/repo-context.js) | `SessionStart` hook injecting Git branch, worktrees, and open GitHub PRs |
 | [`.grok/statusline.sh`](.grok/statusline.sh) | Custom Grok Build status line (branch, routed model, context %, compaction) |
-| [`.grok/skills/local-first-coding/SKILL.md`](.grok/skills/local-first-coding/SKILL.md) | Skill guiding cloud orchestrators to delegate routine coding to local oMLX |
+| [`.agents/`](.agents/) | Canonical agent instructions (`AGENTS.md`), `skills/`, `agents/`, and `sync-symlinks.js` (runtime-symlinked into `.grok`, `.claude`, `.pi`, `.cursor`) |
 | [`CLOUDFLARE.md`](CLOUDFLARE.md) | Cloudflare Tunnel, DNS, Zero Trust Access & SSH CA reference |
 | [`PLIST.md`](PLIST.md) | Always-on macOS `launchd` LaunchDaemon reference |
 | [`.omlx/`](.omlx/) | oMLX config templates (`settings.json`, `model-catalog.json`, `bin/run-omlx-serve.sh`) |

@@ -1,6 +1,6 @@
 {
   "schema_version": "1.0",
-  "description": "Single static version lockfile for all jewell-labs/company-setup system packages. Checked on every Grok Build SessionStart hook.",
+  "description": "Single static version lockfile for all company-setup system packages. Checked on every Grok Build SessionStart hook.",
   "upstream_check_ttl_hours": 24,
   "runtime_policy": {
     "default_runtime": "bun + JavaScript",
@@ -10,7 +10,22 @@
       "policy": "DO NOT USE — macOS system Python is noted for reference only. Write all scripts, tooling, and services in Bun + JS."
     }
   },
+  "skills": {
+    "security-audit": {
+      "repo": "cloudflare/security-audit-skill",
+      "pinned_commit": "b76cf16b6b6b9d386f37ca15dbc8b4d292c9a7f6"
+    }
+  },
   "packages": {
+    "sem": {
+      "pinned": "0.30.1",
+      "command": ["sem", "--version"],
+      "regex": "sem\\s+([0-9]+\\.[0-9]+\\.[0-9]+)",
+      "required_on": ["host", "client"],
+      "upstream": { "type": "github_release", "repo": "Ataraxy-Labs/sem", "strip_prefix": "v" },
+      "update_cmd": "brew list sem-cli >/dev/null 2>&1 && brew upgrade sem-cli || brew install sem-cli",
+      "upgrade_hint": "brew upgrade sem-cli || brew install sem-cli"
+    },
     "grok": {
       "pinned": "2.0.15",
       "public_stable": "1.0.106",
