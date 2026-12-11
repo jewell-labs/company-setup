@@ -159,6 +159,7 @@ export async function verifyHost(cfg) {
 
   if (cfg.withSudo || sh(["sudo", "-n", "true"]).ok) {
     // sshd -T keys are mixed-case on macOS (e.g. "TrustedUserCAKeys"); normalize once so every match is case-insensitive.
+    const t = sh(["sudo", "sshd", "-T"]);
     const effective = t.stdout.toLowerCase();
     if (t.ok && effective.includes("trustedusercakeys /etc/ssh/cloudflare-access-ca.pub") && effective.includes("passwordauthentication no") && !effective.includes("authorizedkeysfile")) {
       checkPass("Live 'sudo sshd -T' confirms Cloudflare Access CA + PasswordAuthentication no + AuthorizedKeysFile none");
