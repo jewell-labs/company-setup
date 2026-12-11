@@ -228,6 +228,22 @@ describe("security primitives & invariants", () => {
     }
   });
 
+  test("CLI rejects private/loopback/metadata upstream hosts for plain URLs (Worker parity)", () => {
+    for (const u of [
+      "https://127.0.0.1/mcp",
+      "https://127.1/mcp",
+      "https://localhost/mcp",
+      "https://169.254.169.254/latest/meta-data/",
+      "https://[::1]/mcp",
+      "https://intranet/mcp",
+      "https://metadata.google.internal/mcp",
+    ]) {
+      expect(() => cliValidateApexTemplateUrl(u), `cli should reject ${u}`).toThrow();
+      expect(() => resolveSafeEndpoint(u), `worker should reject ${u}`).toThrow();
+    }
+    expect(cliValidateApexTemplateUrl("https://api.github.com/mcp").url).toBe("https://api.github.com/mcp");
+  });
+
   test("__APEX__ rendering is stateless across calls and rejects numeric/shorthand apex hosts", () => {
     // Repeated .test() on a global regex used to alternate results via lastIndex.
     for (let i = 0; i < 4; i++) {

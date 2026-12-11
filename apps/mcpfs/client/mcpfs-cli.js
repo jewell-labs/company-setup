@@ -53,6 +53,42 @@ const APEX_URL_STRUCTURE_RE =
   /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.__APEX__(?::\d{1,5})?(?:[/?#].*)?$/;
 const APEX_SENTINEL = ".apex-placeholder.invalid";
 
+// Port of src/security.js isPrivateOrDisallowedHost (client bundle is standalone).
+function isPrivateOrDisallowedHost(hostname) {
+  const h = String(hostname || "").toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
+  if (
+    !h ||
+    h === "localhost" ||
+    h.endsWith(".localhost") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal") ||
+    h.endsWith(".home.arpa")
+  ) {
+    return true;
+  }
+  if (h.includes(":") || !h.includes(".")) return true;
+  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (ipv4) {
+    const parts = ipv4.slice(1).map(Number);
+    if (parts.some((n) => n > 255)) return true;
+    const [a, b] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127) ||
+      a >= 224
+    ) {
+      return true;
+    }
+  }
+  if (/^(0x[0-9a-f]+|[0-9]+)$/i.test(h)) return true;
+  return false;
+}
+
 function hasApexPlaceholderSignal(trimmed) {
   if (APEX_PLACEHOLDER_TEST_RE.test(trimmed)) return true;
   try {
@@ -71,6 +107,9 @@ export function validateApexTemplateUrl(rawUrl) {
     }
     if (u.protocol !== "https:" || u.username || u.password) {
       throw new Error("Upstream URL must use https:// without embedded credentials");
+    }
+    if (isPrivateOrDisallowedHost(u.hostname)) {
+      throw new Error("Disallowed private or non-public upstream host");
     }
     return { url: u.href, hasPlaceholder: false };
   }
