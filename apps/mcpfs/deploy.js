@@ -144,10 +144,20 @@ async function ensureMcpfsAccessApps({ token, accountId, fqdn, company, emails, 
   const bypassDomains = [
     `${fqdn}/health`,
     `${fqdn}/.well-known/oauth-authorization-server`,
+    `${fqdn}/.well-known/oauth-protected-resource`,
+    `${fqdn}/.well-known/oauth-protected-resource/mcp`,
     `${fqdn}/oauth/token`,
     `${fqdn}/oauth/revoke`,
     `${fqdn}/mcp`,
     `${fqdn}/api/telemetry/batch`,
+  ];
+  const bypassPolicies = [
+    {
+      name: "bypass-machine-endpoints",
+      decision: "bypass",
+      precedence: 1,
+      include: [{ everyone: {} }],
+    },
   ];
   const bypassName = `${company}-mcpfs-machine-bypass`;
   const existingBypass = apps.find(
@@ -162,14 +172,7 @@ async function ensureMcpfsAccessApps({ token, accountId, fqdn, company, emails, 
       self_hosted_domains: bypassDomains,
       type: "self_hosted",
       app_launcher_visible: false,
-      policies: [
-        {
-          name: "bypass-machine-endpoints",
-          decision: "bypass",
-          precedence: 1,
-          include: [{ everyone: {} }],
-        },
-      ],
+      policies: bypassPolicies,
     });
     if (status === 0 || status >= 400 || !payload?.success) {
       throw new Error(`create Access bypass app failed: ${payload?.errors?.[0]?.message || status}`);
@@ -186,6 +189,7 @@ async function ensureMcpfsAccessApps({ token, accountId, fqdn, company, emails, 
         self_hosted_domains: bypassDomains,
         type: "self_hosted",
         app_launcher_visible: false,
+        policies: bypassPolicies,
       });
       if (status === 0 || status >= 400 || !payload?.success) {
         throw new Error(`update Access bypass app failed: ${payload?.errors?.[0]?.message || status}`);
@@ -197,6 +201,23 @@ async function ensureMcpfsAccessApps({ token, accountId, fqdn, company, emails, 
   return { aud: String(rootApp?.aud || "").trim(), rootState, bypassState };
 }
 
+async function discoverAccountId(token, company) {
+  const { status, payload } = await cfApi(token, "GET", "/accounts?per_page=5");
+  if (status === 0 || status >= 400 || !payload?.success) return "";
+  const accounts = Array.isArray(payload.result) ? payload.result : [];
+  if (accounts.length === 1) return String(accounts[0]?.id || "").trim();
+  const target = String(company || "").trim().toLowerCase();
+  if (target && accounts.length > 1) {
+    const normTarget = target.replace(/[^a-z0-9]/g, "");
+    const match = accounts.find((a) => {
+      const name = String(a?.name || "").trim().toLowerCase();
+      return name === target || name.includes(target) || (normTarget && name.replace(/[^a-z0-9]/g, "").includes(normTarget));
+    });
+    if (match?.id) return String(match.id).trim();
+  }
+  return "";
+}
+
 export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
   const localCfg = loadToml(join(REPO_ROOT, "config.local.toml"));
   const baseCfg = loadToml(join(REPO_ROOT, "config.toml"));
@@ -204,7 +225,7 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
   const company = String(cfg.company || cfgVal(localCfg, baseCfg, "company", "slug", "acme"));
   const apex = String(cfg.apex || cfgVal(localCfg, baseCfg, "company", "apex", "acme.example"));
   const team = String(cfg.team || cfgVal(localCfg, baseCfg, "company", "team", company));
-  const accountId = String(cfg.accountId || process.env.ACCOUNT_ID || cfgVal(localCfg, baseCfg, "company", "account_id", "")).trim();
+  let accountId = String(cfg.accountId || process.env.ACCOUNT_ID || cfgVal(localCfg, baseCfg, "company", "account_id", "")).trim();
   const subdomain = String(cfg.mcpfsSubdomain || cfgVal(localCfg, baseCfg, "mcpfs", "subdomain", "mcp"));
   const fqdn = `${subdomain}.${apex}`;
   const workerName = `${company}-mcpfs`;
@@ -233,8 +254,21 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
     if (kc.ok) cfToken = kc.stdout.trim();
   }
   if (!cfToken) {
+    const kcFallback = sh(["security", "find-generic-password", "-s", `${company}-cf-admin`, "-w"]);
+    if (kcFallback.ok) cfToken = kcFallback.stdout.trim();
+  }
+  if (!cfToken) {
     fail(`CLOUDFLARE_API_TOKEN not set and Keychain '${company}-cf-admin' not found`);
     return false;
+  }
+
+  if (!accountId && !cfg.skipAccess) {
+    try {
+      accountId = await discoverAccountId(cfToken, company);
+      if (accountId) pass(`Auto-discovered Cloudflare account ID (${accountId.slice(0, 8)}...)`);
+    } catch (err) {
+      warn(`Cloudflare account auto-discovery failed: ${err.message}`);
+    }
   }
 
   let cfAccessTeamDomain = String(cfg.cfAccessTeamDomain || process.env.CF_ACCESS_TEAM_DOMAIN || (team ? `${team}.cloudflareaccess.com` : "")).trim();

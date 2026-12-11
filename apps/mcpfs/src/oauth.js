@@ -117,7 +117,12 @@ function extractAccessJwt(request) {
   const hdr = (request.headers.get("cf-access-jwt-assertion") || "").trim();
   if (hdr) return hdr;
   const m = (request.headers.get("cookie") || "").match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
-  return m ? decodeURIComponent(m[1].trim()) : "";
+  if (!m) return "";
+  try {
+    return decodeURIComponent(m[1].trim());
+  } catch {
+    return "";
+  }
 }
 
 export async function resolveAuthenticatedOperatorEmail(request, env) {
