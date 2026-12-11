@@ -397,7 +397,12 @@
     if (e.key === "Enter") loadCatalog().catch(() => {});
   });
   document.getElementById("dev-token-apply").addEventListener("click", () => {
-    state.devToken = document.getElementById("dev-token-input").value.trim();
+    const val = document.getElementById("dev-token-input").value.trim();
+    if (!val) {
+      window.location.assign("/cdn-cgi/access/login");
+      return;
+    }
+    state.devToken = val;
     document.getElementById("dev-token-input").value = "";
     refreshAll();
   });

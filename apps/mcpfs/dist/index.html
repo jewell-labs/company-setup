@@ -23,7 +23,8 @@
     <div class="banner" id="auth-banner">
       <div id="auth-banner-msg">Sign in through Cloudflare Access (or paste an ephemeral Bearer token for local dev) to view live stats and activity.</div>
       <div class="row-gap">
-        <input type="password" id="dev-token-input" placeholder="Optional dev Bearer token (in-memory only)" style="width:280px;" />
+        <a class="btn" id="access-login-btn" href="/cdn-cgi/access/login">Sign in with Cloudflare Access</a>
+        <input type="password" id="dev-token-input" placeholder="Optional dev Bearer token (in-memory only)" style="width:240px;" />
         <button class="btn" id="dev-token-apply">Connect</button>
       </div>
     </div>
