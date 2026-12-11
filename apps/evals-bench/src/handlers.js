@@ -3,7 +3,7 @@
  * proxy (`POST /api/decide`) handlers for `apps/evals-bench`.
  */
 
-import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "../../../.grok/mcp/systemone.js";
+import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "../../../templates/grok/mcp/systemone.js";
 import {
   MAX_INGEST_BYTES,
   MAX_UPSTREAM_BYTES,
