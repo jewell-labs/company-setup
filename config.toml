@@ -148,6 +148,18 @@ description = "Subdomain on company.apex that hosts the Cloudflare Workers + D1 
 options = ["Lowercase DNS label (default: 'bench')"]
 recommended = "Keep 'bench' so every repo and agent streams evals and queries runtime model recommendations at https://bench.<apex>."
 
+[mcpfs.enabled]
+value = false
+description = "When true (or --enable-mcpfs), enable the central Cloudflare mcpfs Streamable HTTP MCP gateway ([mcp_servers.mcpfs]) in ~/.grok/config.toml once ~/.agents/mcpfs/headers-helper.js is installed."
+options = [false, true]
+recommended = "Enable once your central mcp.<company.apex> Worker and local OAuth broker are provisioned."
+
+[mcpfs.subdomain]
+value = "mcp"
+description = "Subdomain on company.apex that hosts the central Cloudflare mcpfs gateway, OAuth 2.1 server, and live call observability dashboard (e.g. mcp.<apex>)."
+options = ["Lowercase DNS label (default: 'mcp')"]
+recommended = "Keep 'mcp' so every machine connects to https://mcp.<apex>/mcp."
+
 [client.target_host]
 value = "studio"
 description = "Default target host short name configured by `client` mode in ~/.ssh/config."

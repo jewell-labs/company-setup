@@ -87,19 +87,11 @@ After running `bun setup.js grok` (or `host` / `client`), running `grok` from **
 
 ### 2. `omlx-local` MCP Server (`.grok/mcp/omlx-local-mcp.js`)
 
-Pure Bun JS JSON-RPC 2.0 MCP server exposing `list_local_models`, `load_local_model`, `unload_local_model`, `run_local_coder`, and resource `omlx://models/status`:
+Pure Bun JS JSON-RPC 2.0 MCP server exposing `list_local_models`, `load_local_model`, `unload_local_model`, `run_local_coder`, `decide_multimodal`, `recommend_model`, and resource `omlx://models/status`:
 
-- **Grok Build (automatic, zero setup):** Configured in `~/.grok/config.toml` under `[mcp_servers.omlx-local]` over `stdio` via `/opt/homebrew/bin/bun ~/.grok/mcp/omlx-local-mcp.js`.
-- **Local `openai/mcpfs` mount (`stdio`):**
-  ```bash
-  mcpfs-fusefs mount stdio:// /tmp/mcp -- /opt/homebrew/bin/bun ~/.grok/mcp/omlx-local-mcp.js
-  ```
-- **Cloudflare-Hosted Streamable HTTP (`/mcp`) for Remote `openai/mcpfs`:**
-  - Mac Studio runs `omlx-local-mcp.js --http --host 127.0.0.1 --port 8010` via LaunchAgent `com.<company>.omlx-mcp`.
-  - Cloudflare Tunnel routes `https://omlx.acme.example/mcp` → `http://127.0.0.1:8010` behind the `oMLX` Cloudflare Access OAuth app (with Dynamic Client Registration enabled):
-  ```bash
-  mcpfs-fusefs mount https://omlx.acme.example/mcp /tmp/mcp
-  ```
+- **Grok Build (automatic, zero setup):** Configured in `~/.grok/config.toml` under `[mcp_servers.omlx-local]` over `stdio` via `/opt/homebrew/bin/bun ~/.grok/mcp/omlx-local-mcp.js` (and declared in canonical `~/.agents/mcpfs.json` v2.0).
+- **Central `mcpfs` Gateway & Telemetry (`05-mcpfs.md`):** Remote SaaS and child-app tools route through `https://mcp.acme.example/mcp` (`[mcp_servers.mcpfs]`, strict 4-tool Code Mode, machine OAuth via `~/.agents/mcpfs/broker.sock`). `omlx-local` stays zero-hop local for execution and emits optional, fire-and-forget metadata-only call telemetry (`MCPFS_LOCAL_TELEMETRY=0` to disable) to the central dashboard.
+- **Optional Streamable HTTP (`--http`):** Run `MCP_HTTP_TOKEN=<secret> bun .grok/mcp/omlx-local-mcp.js --http --host 127.0.0.1 --port 8010` for authenticated loopback/Cloudflare Access `POST /mcp` and `GET /health`.
 
 ---
 

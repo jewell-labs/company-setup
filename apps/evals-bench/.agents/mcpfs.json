@@ -1,0 +1,28 @@
+{
+  "$schema_version": "2.0",
+  "app": "evals-bench",
+  "description": "Pilot child app demonstrating dual remote-http + bundled-ts mcpfs tool registration.",
+  "servers": {
+    "bench-api": {
+      "mode": "remote-http",
+      "url": "https://bench.example.com/mcp",
+      "tools": [
+        {
+          "name": "get_routing_summary",
+          "description": "Fetch live local-vs-cloud model routing recommendations from the evals-bench Worker.",
+          "inputSchema": {
+            "type": "object",
+            "properties": {
+              "category": { "type": "string", "description": "Optional task category filter (e.g. scoped_edit, code_review)." }
+            },
+            "additionalProperties": false
+          }
+        }
+      ]
+    },
+    "bench-helpers": {
+      "mode": "bundled-ts",
+      "entry": ".agents/tools/*.ts"
+    }
+  }
+}

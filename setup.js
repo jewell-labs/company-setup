@@ -110,7 +110,7 @@ function parseCliArgs(argv) {
   const valueFlags = new Set([
     "company", "apex", "account-id", "host", "user", "group", "team", "emails",
     "email-domain", "omlx-host", "omlx-port", "wired-mb", "role", "repo", "ref",
-    "local-host", "local-user", "local-group", "peer", "ssh-alias", "evals-subdomain",
+    "local-host", "local-user", "local-group", "peer", "ssh-alias", "evals-subdomain", "mcpfs-subdomain",
     "tunnel-protocol", "client-alive-interval", "client-alive-count-max",
     "server-alive-interval", "server-alive-count-max", "lan-host", "tmux-session",
   ]);
@@ -118,7 +118,7 @@ function parseCliArgs(argv) {
     "no-omlx", "no-forward-omlx", "no-lan-fallback", "no-shell-alias",
     "bidirectional", "keep-authorized-keys",
     "force-omlx-config", "skip-ssh-test", "with-sudo", "non-interactive", "check",
-    "enable-evals", "help", "h",
+    "enable-evals", "enable-mcpfs", "help", "h",
   ]);
 
   for (let i = 0; i < argv.length; i++) {
@@ -245,6 +245,8 @@ async function main() {
     forwardOmlx: cli.flags["no-forward-omlx"] ? false : Boolean(getVal(schema, "omlx", "forward_on_clients", true)),
     enableEvals: Boolean(cli.flags["enable-evals"] || getVal(schema, "evals", "enabled", false)),
     evalsSubdomain: cli.flags["evals-subdomain"] || process.env.EVALS_SUBDOMAIN || getVal(schema, "evals", "subdomain", "bench"),
+    mcpfsEnabled: Boolean(cli.flags["enable-mcpfs"] || getVal(schema, "mcpfs", "enabled", false)),
+    mcpfsSubdomain: cli.flags["mcpfs-subdomain"] || process.env.MCPFS_SUBDOMAIN || getVal(schema, "mcpfs", "subdomain", "mcp"),
     bidirectional: Boolean(cli.flags.bidirectional || getVal(schema, "client", "bidirectional", false)),
     localHost: cli.flags["local-host"] || process.env.LOCAL_HOST || getVal(schema, "client", "local_host", ""),
     localUser: cli.flags["local-user"] || process.env.LOCAL_USER || getVal(schema, "client", "local_user", ""),

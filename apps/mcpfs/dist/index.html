@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>mcpfs Central Gateway — Live MCP Observability</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="brand">
+        <h1>mcpfs Central Gateway</h1>
+        <p>Strict 4-tool Code Mode, OAuth 2.1 machine sessions, Artifacts live catalog, and metadata-only MCP observability</p>
+      </div>
+      <div class="header-right">
+        <span class="badge" id="catalog-version">catalog v1</span>
+        <span class="badge" id="health-version">v0.1.0</span>
+        <span class="live-pill warn" id="live-pill"><span class="live-dot"></span><span id="live-text">CONNECTING</span></span>
+      </div>
+    </header>
+
+    <div class="banner" id="auth-banner">
+      <div id="auth-banner-msg">Sign in through Cloudflare Access (or paste an ephemeral Bearer token for local dev) to view live stats and activity.</div>
+      <div class="row-gap">
+        <a class="btn" id="access-login-btn" href="/cdn-cgi/access/login">Sign in with Cloudflare Access</a>
+        <input type="password" id="dev-token-input" placeholder="Optional dev Bearer token (in-memory only)" style="width:240px;" />
+        <button class="btn" id="dev-token-apply">Connect</button>
+      </div>
+    </div>
+
+    <div class="controls controls-bar">
+      <nav class="tabs" id="nav-tabs" aria-label="Dashboard views">
+        <button class="tab-btn active" data-tab="overview">Overview &amp; Stats</button>
+        <button class="tab-btn" data-tab="activity">Live Activity</button>
+        <button class="tab-btn" data-tab="catalog">Tool Catalog</button>
+        <button class="tab-btn" data-tab="machines">Machines</button>
+      </nav>
+      <div class="row-gap">
+        <label class="muted" for="window-select" style="font-size:12px;">Window:</label>
+        <select id="window-select">
+          <option value="1">Last 1h</option>
+          <option value="24" selected>Last 24h</option>
+          <option value="168">Last 7d</option>
+          <option value="720">Last 30d</option>
+        </select>
+        <button class="btn" id="refresh-btn">Refresh</button>
+      </div>
+    </div>
+
+    <section class="panel active" id="panel-overview">
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Total MCP Calls</div>
+          <div class="kpi-val" id="kpi-total">0</div>
+          <div class="kpi-sub" id="kpi-split">0 local · 0 remote</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Local-First Ratio</div>
+          <div class="kpi-val good" id="kpi-local-pct">0%</div>
+          <div class="kpi-sub">omlx-local vs cloud gateway calls</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Error Rate</div>
+          <div class="kpi-val" id="kpi-err-rate">0%</div>
+          <div class="kpi-sub" id="kpi-err-count">0 errors in window</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Latency (avg / p50 / p95)</div>
+          <div class="kpi-val" id="kpi-latency">0 ms</div>
+          <div class="kpi-sub" id="kpi-percentiles">p50 &le;0ms · p95 &le;0ms</div>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h2>Latency Histogram (5 Buckets)</h2>
+            <p class="sec-desc">Inline-aggregated hourly SQLite rollups across all machines and isolated workers</p>
+          </div>
+          <span class="badge" id="hist-total">0 calls</span>
+        </div>
+        <div class="hist" id="latency-hist"></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="section">
+          <div class="sec-head">
+            <div>
+              <h2>Calls by App</h2>
+              <p class="sec-desc">Remote gateway tools and opt-in local omlx-local telemetry</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>App</th><th>Source</th><th>Calls</th><th>Errors</th><th>Avg ms</th></tr>
+              </thead>
+              <tbody id="by-app-body"></tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="section">
+          <div class="sec-head">
+            <div>
+              <h2>Top Tools</h2>
+              <p class="sec-desc">Most frequently invoked tools across the selected window</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Tool</th><th>Source</th><th>Calls</th><th>Errors</th><th>Avg ms</th></tr>
+              </thead>
+              <tbody id="top-tools-body"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-activity">
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h2>Live Metadata-Only Call Stream</h2>
+            <p class="sec-desc">Zero prompts, zero tool payloads, zero free-text errors — allowlisted error classes only (I19)</p>
+          </div>
+          <span class="badge" id="activity-count">0 shown</span>
+        </div>
+        <div class="controls">
+          <input type="text" id="filter-machine" placeholder="Filter machine_id..." />
+          <input type="text" id="filter-app" placeholder="Filter app slug..." />
+          <select id="filter-status">
+            <option value="">All statuses</option>
+            <option value="ok">ok only</option>
+            <option value="error">error only</option>
+          </select>
+          <button class="btn" id="apply-filters-btn">Apply Filters</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Time</th><th>ID</th><th>Machine</th><th>Worker</th><th>Repo</th>
+                <th>App / Tool</th><th>Source</th><th>Status</th><th>Duration</th><th>Request ID</th>
+              </tr>
+            </thead>
+            <tbody id="activity-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-catalog">
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h2>Registered Child Apps</h2>
+            <p class="sec-desc">Live catalog synced via Cloudflare Artifacts push or write-through API</p>
+          </div>
+          <span class="badge" id="apps-count">0 apps</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>App</th><th>Tools</th><th>Last Updated</th></tr></thead>
+            <tbody id="apps-body"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h2>Live Tool Directory</h2>
+            <p class="sec-desc">Flat &lt;app&gt;.&lt;tool&gt; namespace exposed via 4-tool Code Mode</p>
+          </div>
+          <span class="badge" id="tools-count">0 tools</span>
+        </div>
+        <div class="controls">
+          <input type="text" id="catalog-search" placeholder="Search tools by keyword (linear-time)..." style="min-width:280px;" />
+          <button class="btn" id="catalog-search-btn">Search</button>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Full Name</th><th>Mode</th><th>Description</th></tr></thead>
+            <tbody id="tools-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" id="panel-machines">
+      <div class="section">
+        <div class="sec-head">
+          <div>
+            <h2>Authorized Machines (OAuth 2.1)</h2>
+            <p class="sec-desc">1-click revocation immediately invalidates the refresh family and closes live WebSockets (4401)</p>
+          </div>
+          <span class="badge" id="machines-count">0 machines</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr><th>Machine Name</th><th>Machine ID</th><th>Operator Email</th><th>Status</th><th>Last Seen</th><th>Action</th></tr>
+            </thead>
+            <tbody id="machines-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <footer>
+      <span id="footer-health">Checking /health...</span>
+      <span>Cloudflare Workers · SQLite DO · Dynamic Workers · Hibernatable WebSockets</span>
+    </footer>
+  </div>
+  <script src="/app.js"></script>
+</body>
+</html>

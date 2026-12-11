@@ -14,7 +14,7 @@
 
 ## Assets
 - A1 Host `root` and administrator execution on provisioned macOS machines (`/etc/ssh/`, `/Library/LaunchDaemons/`, admin shell).
-- A2 Credentials and local secrets (`~/.ssh/*_ed25519`, `~/.ssh/*_rsa`, `~/.grok/auth*.json`, `~/.grok/mcp_credentials.json`, `~/.omlx/api-key`, Keychain `<company>-cf-admin`, `MCP_HTTP_TOKEN`, `EVALS_INGEST_TOKEN`).
+- A2 Credentials and local secrets (`~/.ssh/*_ed25519`, `~/.ssh/*_rsa`, `~/.grok/auth*.json`, `~/.grok/mcp_credentials.json`, `~/.agents/mcpfs/oauth*.json`, `~/.agents/mcpfs/broker.sock`, `~/.omlx/api-key`, Keychain `<company>-cf-admin`, `MCP_HTTP_TOKEN`, `EVALS_INGEST_TOKEN`).
 - A3 Cloudflare Access SSH and oMLX authorization boundaries (short-lived SSH certs, `auth_principals`, Access policies).
 - A4 `apps/evals-bench` SQLite Durable Object records, model-routing decisions, and Worker availability.
 - A5 Public template repository hygiene (zero committed secrets, PII, hardcoded user paths, or company-specific identifiers).
@@ -62,7 +62,7 @@
   - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `.grok/mcp/omlx-local-mcp.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
   - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRunLocalCoder`, `resolveSafeLocalDir`, `buildSafeChildEnv`.
   - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `.grok/mcp/omlx-local-mcp.js` `resolveSafeLocalFile`, `encodeImageInput`.
-  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `isDisallowedRemoteHost`.
+  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; opt-in local telemetry enforces public HTTPS (or explicit loopback `127.0.0.1` test override), `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `error_class` metadata only. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `.grok/mcp/telemetry.js` `isDisallowedRemoteHost`, `isSafeTelemetryEndpoint`, `fetchBrokerToken`, `classifyError`.
 - sinks: `Bun.spawnSync` (`grok`), `readFileSync`, outbound `fetch()`.
 
 ### S3 Agent Config, Symlink Sync & SessionStart Hooks
@@ -70,7 +70,7 @@
 - reached by: P2, P3
 - input: Untrusted repo `.agents/` trees and symlinks; external GitHub PR metadata (`gh pr list`); agent Bash/Read tool invocations.
 - invariants:
-  - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), and private-key/auth reads; general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
+  - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), `curl --unix-socket`/`--abstract-unix-socket`, direct agent access to `agents/mcpfs/*`/`broker.sock`/`headers-helper`, and private-key/auth reads (`oauth*.json`, `mcp_credentials.json`, `auth*.json`); `curl` allow rules are pinned to exact oMLX `/v1/models` URLs and general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
   - I11 `sync-symlinks.js` confines all target paths and project-scope canonical sources within their root (rejecting symlinked ancestors) and writes `.pi/APPEND_SYSTEM.md` via `randomBytes(16)` + `O_CREAT | O_EXCL | O_NOFOLLOW` + atomic rename. Enforced: `.agents/sync-symlinks.js` `assertTargetWithinRoot`, `assertCanonicalSourceWithinRoot`, `syncScope`.
   - I12 `repo-context.js` strips ANSI/control/bidi characters, bounds lengths, validates GitHub URLs, and wraps external PR metadata in explicit untrusted-data delimiters. Enforced: `.grok/hooks/repo-context.js` `sanitizeUntrustedText`, `sanitizeGitHubUrl`.
 - sinks: `symlinkSync`, `rmSync`, `renameSync`, Grok Build `SessionStart` `additionalContext`, agent shell execution.
@@ -94,7 +94,26 @@
   - I17 File enumeration uses NUL-delimited `-z` Git output (preventing C-quoting bypasses), `--staged` reads Git index blobs via `git show :<file>` (preventing TOCTOU), and enumeration or read failures fail closed with non-zero exit. Enforced: `scripts/pre-commit-check.js` `getFiles`, `main`; `scripts/scan-rules.js` `listScanFiles`, `main`.
 - sinks: Pre-commit / CI pass-fail exit codes.
 
+### S6 Central `mcpfs` Gateway
+- paths: `apps/mcpfs/src/**`, `apps/mcpfs/wrangler.jsonc`, `apps/mcpfs/dist/**`, `apps/mcpfs/deploy.js`
+- reached by: P1, P3, P4
+- input: OAuth 2.1 browser/token flows, Streamable HTTP `POST /mcp` JSON-RPC 2.0 (`search_tools`, `describe_tool`, `call_tool`, `run_code`), `/api/telemetry/batch`, `/api/apps/sync`, `/api/artifacts/sync`, `/api/tools`, `/api/events` WebSockets, and `cf.artifacts.repo.pushed` Queue messages.
+- invariants:
+  - I18 Operator authentication cryptographically verifies `Cf-Access-Jwt-Assertion` (RS256 against `CF_ACCESS_TEAM_DOMAIN` JWKS, validating `aud`, `iss`, `exp`, `nbf` and explicit `ALLOWED_EMAILS`; never trusts raw `Cf-Access-Authenticated-User-Email`), enforces operator-only authorization + CSRF/Origin/`Content-Type` checks on admin routes (`/api/apps/sync`, `DELETE /api/apps/:app`, `/api/artifacts/sync`, `/api/machines*`, `/api/stats`, `/api/activity`) and WebSocket Origin validation (`/api/events`), and runs OAuth 2.1 PKCE S256 with synchronous compare-and-swap refresh rotation + full `refresh_token_history` family revocation closing machine WebSockets (`4401`). Enforced: `apps/mcpfs/src/oauth.js`, `apps/mcpfs/src/do/sessions.js`, `apps/mcpfs/src/account-do.js`, `apps/mcpfs/src/index.js`.
+  - I19 `run_code` and child-app `bundled-ts` tools execute exclusively inside ephemeral Dynamic Workers (`env.LOADER.load()` from stateless `fetch()`, `globalOutbound: null`, `McpfsToolBridge` call/concurrency/depth/timeout/output budgets); vault credentials require non-empty `allowedHosts` both on write and before attaching outbound `Authorization` headers and are purged on `deleteApp`; all responses/keys/sensitive fields pass through fail-closed Varlock + structural secret redaction (`depth > 16` redacted), `call_log` stores strictly metadata + allowlisted `error_class` enum only, and the Live Observability SPA constructs DOM exclusively via `createElement`/`textContent` (zero `.innerHTML`). Enforced: `apps/mcpfs/src/codemode.js`, `apps/mcpfs/src/mcp.js`, `apps/mcpfs/src/security.js`, `apps/mcpfs/src/do/catalog.js`, `apps/mcpfs/src/do/telemetry.js`, `apps/mcpfs/dist/app.js`.
+  - I20 Inherits `I1`–`I5` (`timingSafeEqualStr`, streaming `readBoundedBodyText`, public HTTPS + `redirect: "manual"` upstream calls, linear-time `scoreLinearQuery` with zero user `RegExp`, `workers_dev: false`, `preview_urls: false`, `global_fetch_strictly_public`), `I12` (`sanitizeUntrustedText`), and validates Artifacts catalog snapshots (`$schema_version === "2.0"`, secret scan, collision rejection, path-traversal block) before reconciling Durable Object state. Enforced: `apps/mcpfs/src/security.js`, `apps/mcpfs/src/artifacts.js`, `apps/mcpfs/src/index.js`, `apps/mcpfs/wrangler.jsonc`.
+- sinks: SQLite Durable Object queries, Cloudflare Dynamic Workers (`env.LOADER`), outbound upstream `fetch()`, Hibernatable WebSockets, Cloudflare Artifacts.
+
+### S7 Local `mcpfs` Auth Broker, Harness Helpers & Operator CLI
+- paths: `apps/mcpfs/client/**`
+- reached by: P2, P3, P5, P6
+- input: Local Unix socket requests on `~/.agents/mcpfs/broker.sock`, stdin JSON-RPC 2.0 lines (`stdio-shim.js`), OAuth 2.1 loopback callbacks (`login`), and child repository `.agents/mcpfs.json` + `.agents/tools/*.ts` trees (`sync-app`).
+- invariants:
+  - I21 `~/.agents/mcpfs/` must be a non-symlinked, invoker-owned `0700` directory (and `installGrokConfig` validates every ancestor component with `lstatSync` and installs assets via atomic `O_CREAT | O_EXCL | O_NOFOLLOW`); `oauth.json` (`0600`) is read via `O_NOFOLLOW` and written atomically; `broker.sock` is bound `0600` with `Host: localhost` + `X-MCPFS-Broker: 1` enforcement, single-flight refresh coalescing, and `GET /token` never exposes `refresh_token`. Enforced: `apps/mcpfs/client/common.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/headers-helper.js`, `scripts/lib/safe-fs.js`, `scripts/lib/grok.js`.
+  - I22 `mcpfs-cli.js sync-app` enumerates repository files fail-closed via `git ls-files -z`, rejects symlinked files or paths escaping `repoRootReal`, scans manifests and bundled tools fail-closed for secret patterns and inline credential fields, enforces `https://` without embedded credentials for `remote-http`, and atomically rejects intra-app `<app>.<tool>` collisions. Enforced: `apps/mcpfs/client/mcpfs-cli.js` `stageChildApp`, `assertConfinedFile`, `listRepoFilesFailClosed`, `scanForSecrets`.
+- sinks: `~/.agents/mcpfs/oauth.json`, `~/.agents/mcpfs/broker.sock`, outbound HTTPS calls to `mcp.<apex>`, Artifacts working directory writes.
+
 ## Global invariants
 - G1 No tracked file contains real secrets, private keys, PII, hardcoded `/Users/<name>` paths, or company-specific identifiers from `*.local.*`. Enforced: `scripts/pre-commit-check.js` `main`, `.githooks/pre-commit`.
 - G2 Subprocess invocations use argument arrays (`Bun.spawnSync([...])`) rather than interpolated shell strings whenever any variable crosses a boundary. Enforced: `scripts/lib/common.js` `sh`, `.grok/hooks/repo-context.js` `run`.
-- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/index.js` `timingSafeEqualStr`, `.grok/mcp/omlx-local-mcp.js` `timingSafeEqualStr`.
+- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/index.js` `timingSafeEqualStr`, `apps/mcpfs/src/security.js` `timingSafeEqualStr`, `.grok/mcp/omlx-local-mcp.js` `timingSafeEqualStr`.
