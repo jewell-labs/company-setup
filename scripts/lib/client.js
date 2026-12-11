@@ -30,16 +30,43 @@ import {
   validateSlug,
 } from "./common.js";
 import {
+  DEFAULT_CLIENT_ALIVE_COUNT_MAX,
+  DEFAULT_CLIENT_ALIVE_INTERVAL,
+  DEFAULT_SERVER_ALIVE_COUNT_MAX,
+  DEFAULT_SERVER_ALIVE_INTERVAL,
+  DEFAULT_TUNNEL_PROTOCOL,
   checkEdgeAccess,
   formatProvisionSummaryText,
+  normalizeKeepaliveInt,
+  normalizeTunnelProtocol,
   provisionCloudflareAccess,
 } from "./cloudflare-access.js";
 import { verifyGrokConfig } from "./grok.js";
 
-export function configureSshClientPeer(targetHost, apex, targetUser, team, forwardOmlx, omlxPort, controlPersist) {
+export function configureSshClientPeer(
+  targetHost,
+  apex,
+  targetUser,
+  team,
+  forwardOmlx,
+  omlxPort,
+  controlPersist,
+  keepalive = {}
+) {
   ensureBrewPkg("cloudflared", "cloudflared");
   const cfd = findCloudflared();
   if (!cfd) die("cloudflared binary not found after install.");
+
+  const serverAliveInterval = normalizeKeepaliveInt(
+    "ServerAliveInterval",
+    keepalive.serverAliveInterval,
+    DEFAULT_SERVER_ALIVE_INTERVAL
+  );
+  const serverAliveCountMax = normalizeKeepaliveInt(
+    "ServerAliveCountMax",
+    keepalive.serverAliveCountMax,
+    DEFAULT_SERVER_ALIVE_COUNT_MAX
+  );
 
   const fqdn = `${targetHost}.${apex}`;
   const sshDir = join(homedir(), ".ssh");
@@ -71,6 +98,8 @@ Match host ${fqdn} exec "${cfd} access ssh-gen --hostname %h"
   IdentityFile ~/.cloudflared/${fqdn}-cf_key
   CertificateFile ~/.cloudflared/${fqdn}-cf_key-cert.pub
   IdentitiesOnly yes
+  ServerAliveInterval ${serverAliveInterval}
+  ServerAliveCountMax ${serverAliveCountMax}
 ${endMarker}`;
 
   const orig = existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : "";
@@ -194,11 +223,20 @@ export async function setupInboundSshPeer(cfg) {
       sshUser: localUser,
       omlxHost: "",
       omlxPort: String(cfg.omlxPort),
+      tunnelProtocol: normalizeTunnelProtocol(cfg.tunnelProtocol ?? DEFAULT_TUNNEL_PROTOCOL),
+      clientAliveInterval: normalizeKeepaliveInt("ClientAliveInterval", cfg.sshdClientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL),
+      clientAliveCountMax: normalizeKeepaliveInt("ClientAliveCountMax", cfg.sshdClientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX),
       skipLaunchAgent: true,
       stageDir: sshCaStageDir,
     });
     caInstallerPath = result.summary.ssh_ca.installer;
-    say(formatProvisionSummaryText({ ...result, host: localHost, sshUser: localUser }));
+    say(formatProvisionSummaryText({
+      ...result,
+      host: localHost,
+      sshUser: localUser,
+      serverAliveInterval: cfg.serverAliveInterval ?? DEFAULT_SERVER_ALIVE_INTERVAL,
+      serverAliveCountMax: cfg.serverAliveCountMax ?? DEFAULT_SERVER_ALIVE_COUNT_MAX,
+    }));
   } catch (err) {
     die(`Cloudflare inbound SSH provisioning failed: ${err?.message || err}`);
   }
@@ -287,6 +325,16 @@ export async function verifyClient(cfg) {
       /^\s*IdentitiesOnly\s+yes\s*$/im.test(t);
     if (ok) checkPass(`~/.ssh/config defines Cloudflare Access short-lived cert${cfg.forwardOmlx ? ` + oMLX LocalForward (${cfg.omlxPort})` : ""} for ${hostName} (${fqdn})`);
     else checkFail(`~/.ssh/config missing expected Cloudflare Access short-lived cert entries for ${hostName}`);
+
+    const wantAliveInt = normalizeKeepaliveInt("ServerAliveInterval", cfg.serverAliveInterval, DEFAULT_SERVER_ALIVE_INTERVAL);
+    const wantAliveMax = normalizeKeepaliveInt("ServerAliveCountMax", cfg.serverAliveCountMax, DEFAULT_SERVER_ALIVE_COUNT_MAX);
+    const blockMatch = t.match(new RegExp(`# >>> company-setup:${esc(hostName)} >>>[\\s\\S]*?# <<< company-setup:${esc(hostName)} <<<`));
+    const keepaliveScope = blockMatch ? blockMatch[0] : t;
+    const hasKeepalives =
+      new RegExp(`^\\s*ServerAliveInterval\\s+${wantAliveInt}\\s*$`, "im").test(keepaliveScope) &&
+      new RegExp(`^\\s*ServerAliveCountMax\\s+${wantAliveMax}\\s*$`, "im").test(keepaliveScope);
+    if (hasKeepalives) checkPass(`~/.ssh/config sets SSH keepalives (ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
+    else checkFail(`~/.ssh/config missing SSH keepalives (expected ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
   } else {
     checkFail("~/.ssh/config missing");
   }
@@ -329,6 +377,14 @@ export async function verifyClient(cfg) {
     const label = `com.${lCompany}.${lHost}-tunnel`;
     if (daemonState(label).includes("state = running")) checkPass(`LaunchDaemon ${label} running`);
     else checkFail(`LaunchDaemon ${label} not running`);
+
+    const wantProto = normalizeTunnelProtocol(cfg.tunnelProtocol ?? DEFAULT_TUNNEL_PROTOCOL);
+    const lRunner = join(userHomeDir(lUser), ".config", lCompany, `${lHost}-ssh`, "run-tunnel.sh");
+    if (existsSync(lRunner) && new RegExp(`--protocol\\s+['"]?${wantProto}['"]?(?:\\s|$)`).test(readFileSync(lRunner, "utf8"))) {
+      checkPass(`${lRunner} uses --protocol ${wantProto}`);
+    } else {
+      checkFail(`${lRunner} missing --protocol ${wantProto}`);
+    }
 
     if (existsSync("/etc/ssh/cloudflare-access-ca.pub") && existsSync(`/etc/ssh/auth_principals/${lUser}`) && existsSync("/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf")) {
       checkPass(`Certs-only Cloudflare Access SSH CA installed for ${lUser}`);

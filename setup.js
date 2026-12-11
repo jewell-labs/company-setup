@@ -40,6 +40,15 @@ import {
   validateSlug,
   validateUint,
 } from "./scripts/lib/common.js";
+import {
+  DEFAULT_CLIENT_ALIVE_COUNT_MAX,
+  DEFAULT_CLIENT_ALIVE_INTERVAL,
+  DEFAULT_SERVER_ALIVE_COUNT_MAX,
+  DEFAULT_SERVER_ALIVE_INTERVAL,
+  DEFAULT_TUNNEL_PROTOCOL,
+  normalizeKeepaliveInt,
+  normalizeTunnelProtocol,
+} from "./scripts/lib/cloudflare-access.js";
 import { updateAllPinnedPackages } from "./scripts/lib/versions.js";
 import { checkSecurityAuditSkillLatest, installGrokConfig, verifyGrokConfig } from "./scripts/lib/grok.js";
 import { runHostSetup, verifyHost } from "./scripts/lib/host.js";
@@ -102,6 +111,8 @@ function parseCliArgs(argv) {
     "company", "apex", "account-id", "host", "user", "group", "team", "emails",
     "email-domain", "omlx-host", "omlx-port", "wired-mb", "role", "repo", "ref",
     "local-host", "local-user", "local-group", "peer", "ssh-alias", "evals-subdomain",
+    "tunnel-protocol", "client-alive-interval", "client-alive-count-max",
+    "server-alive-interval", "server-alive-count-max",
   ]);
   const boolFlags = new Set([
     "no-omlx", "no-forward-omlx", "bidirectional", "keep-authorized-keys",
@@ -166,7 +177,7 @@ Key options (override config.toml):
   --no-forward-omlx         --bidirectional           --local-host <name>
   --local-user <user>       --peer <host[:user]>      --role <host|client>
   --with-sudo               --skip-ssh-test           --non-interactive
-  --ssh-alias <host>        (access mode: existing SSH host to reuse)`);
+  --tunnel-protocol <http2|quic|auto>                 --ssh-alias <host>`);
 }
 
 function printConfigGuide(schema) {
@@ -219,8 +230,11 @@ async function main() {
     host: cli.flags.host || process.env.SETUP_HOST || (cli.mode === "client" ? getVal(schema, "client", "target_host", "studio") : getVal(schema, "host", "name", "")),
     user: cli.flags.user || process.env.SSH_USER || (cli.mode === "client" ? getVal(schema, "client", "target_user", "studio") : getVal(schema, "host", "user", "")),
     group: cli.flags.group || process.env.SSH_GROUP || getVal(schema, "host", "group", "staff"),
-    wiredMb: Number(cli.flags["wired-mb"] ?? process.env.WIRED_MB ?? getVal(schema, "host", "wired_mb", 0)),
+    wiredMb: Number(cli.flags["wired-mb"] ?? (process.env.WIRED_MB || undefined) ?? getVal(schema, "host", "wired_mb", 0)),
     keepAuthorizedKeys: Boolean(cli.flags["keep-authorized-keys"] || getVal(schema, "host", "keep_authorized_keys", false)),
+    tunnelProtocol: cli.flags["tunnel-protocol"] || process.env.TUNNEL_PROTOCOL || getVal(schema, "host", "tunnel_protocol", DEFAULT_TUNNEL_PROTOCOL),
+    sshdClientAliveInterval: cli.flags["client-alive-interval"] ?? (process.env.CLIENT_ALIVE_INTERVAL || undefined) ?? getVal(schema, "host", "sshd_client_alive_interval", DEFAULT_CLIENT_ALIVE_INTERVAL),
+    sshdClientAliveCountMax: cli.flags["client-alive-count-max"] ?? (process.env.CLIENT_ALIVE_COUNT_MAX || undefined) ?? getVal(schema, "host", "sshd_client_alive_count_max", DEFAULT_CLIENT_ALIVE_COUNT_MAX),
     omlxEnabled: cli.flags["no-omlx"] ? false : Boolean(getVal(schema, "omlx", "enabled", true)),
     omlxHost: cli.flags["omlx-host"] || process.env.OMLX_HOST || getVal(schema, "omlx", "subdomain", "omlx"),
     omlxPort: Number(cli.flags["omlx-port"] ?? process.env.OMLX_PORT ?? getVal(schema, "omlx", "port", 8000)),
@@ -233,6 +247,8 @@ async function main() {
     localUser: cli.flags["local-user"] || process.env.LOCAL_USER || getVal(schema, "client", "local_user", ""),
     localGroup: cli.flags["local-group"] || process.env.LOCAL_GROUP || getVal(schema, "client", "local_group", "staff"),
     controlPersist: getVal(schema, "client", "control_persist", "10m"),
+    serverAliveInterval: cli.flags["server-alive-interval"] ?? (process.env.SERVER_ALIVE_INTERVAL || undefined) ?? getVal(schema, "client", "server_alive_interval", DEFAULT_SERVER_ALIVE_INTERVAL),
+    serverAliveCountMax: cli.flags["server-alive-count-max"] ?? (process.env.SERVER_ALIVE_COUNT_MAX || undefined) ?? getVal(schema, "client", "server_alive_count_max", DEFAULT_SERVER_ALIVE_COUNT_MAX),
     peers: [...(Array.isArray(peersFromToml) ? peersFromToml : []), ...cli.peers],
     role: cli.flags.role || "",
     withSudo: Boolean(cli.flags["with-sudo"] || getVal(schema, "verify", "with_sudo", false)),
@@ -241,6 +257,15 @@ async function main() {
   };
 
   validateUint("omlx-port", cfg.omlxPort);
+  try {
+    cfg.tunnelProtocol = normalizeTunnelProtocol(cfg.tunnelProtocol);
+    cfg.sshdClientAliveInterval = normalizeKeepaliveInt("client-alive-interval", cfg.sshdClientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL);
+    cfg.sshdClientAliveCountMax = normalizeKeepaliveInt("client-alive-count-max", cfg.sshdClientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX);
+    cfg.serverAliveInterval = normalizeKeepaliveInt("server-alive-interval", cfg.serverAliveInterval, DEFAULT_SERVER_ALIVE_INTERVAL);
+    cfg.serverAliveCountMax = normalizeKeepaliveInt("server-alive-count-max", cfg.serverAliveCountMax, DEFAULT_SERVER_ALIVE_COUNT_MAX);
+  } catch (err) {
+    die(err?.message || String(err));
+  }
 
   let mode = cli.mode;
   if (!mode) {
@@ -293,7 +318,10 @@ async function main() {
     validateSlug("team", team);
     Object.assign(cfg, { host: targetHost, apex, user: targetUser, team });
 
-    configureSshClientPeer(targetHost, apex, targetUser, team, cfg.forwardOmlx, cfg.omlxPort, cfg.controlPersist);
+    configureSshClientPeer(targetHost, apex, targetUser, team, cfg.forwardOmlx, cfg.omlxPort, cfg.controlPersist, {
+      serverAliveInterval: cfg.serverAliveInterval,
+      serverAliveCountMax: cfg.serverAliveCountMax,
+    });
     if (cfg.bidirectional) await setupInboundSshPeer(cfg);
     updateAllPinnedPackages(homedir(), "client", false);
     await installGrokConfig(homedir(), cfg);

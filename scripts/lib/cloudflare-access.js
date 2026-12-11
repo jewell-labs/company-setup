@@ -14,9 +14,32 @@ import { checkFail, checkPass, findCloudflared, sh, shQuote, userHomeDir, writeI
 export const API_BASE = "https://api.cloudflare.com/client/v4";
 export const SESSION = "720h";
 
+export const TUNNEL_PROTOCOLS = new Set(["http2", "quic", "auto"]);
+export const DEFAULT_TUNNEL_PROTOCOL = "http2";
+export const DEFAULT_CLIENT_ALIVE_INTERVAL = 30;
+export const DEFAULT_CLIENT_ALIVE_COUNT_MAX = 6;
+export const DEFAULT_SERVER_ALIVE_INTERVAL = 30;
+export const DEFAULT_SERVER_ALIVE_COUNT_MAX = 6;
+
 export const CF_SLUG_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 export const HEX_OR_ID_RE = /^[A-Za-z0-9_-]{8,128}$/;
 export const PORT_RE = /^[0-9]{1,5}$/;
+
+export function normalizeTunnelProtocol(raw = DEFAULT_TUNNEL_PROTOCOL) {
+  const proto = String(raw || DEFAULT_TUNNEL_PROTOCOL).trim().toLowerCase();
+  if (!TUNNEL_PROTOCOLS.has(proto)) {
+    throw new Error(`invalid tunnel protocol '${raw}': expected one of http2, quic, auto`);
+  }
+  return proto;
+}
+
+export function normalizeKeepaliveInt(label, raw, fallback) {
+  const val = raw === undefined || raw === null || raw === "" ? fallback : Number(raw);
+  if (!Number.isInteger(val) || val < 0 || val > 86400) {
+    throw new Error(`invalid ${label} '${raw}': expected integer 0-86400`);
+  }
+  return val;
+}
 
 const APP_READONLY_KEYS = new Set(["id", "uid", "aud", "created_at", "updated_at", "scim_config"]);
 const ORG_READONLY_KEYS = new Set(["id", "created_at", "updated_at"]);
@@ -363,9 +386,16 @@ function installLocal({
   runToken,
   caPub,
   binary,
+  tunnelProtocol = DEFAULT_TUNNEL_PROTOCOL,
+  clientAliveInterval = DEFAULT_CLIENT_ALIVE_INTERVAL,
+  clientAliveCountMax = DEFAULT_CLIENT_ALIVE_COUNT_MAX,
   skipLaunchAgent = false,
   stageDir = "",
 }) {
+  const protocol = normalizeTunnelProtocol(tunnelProtocol);
+  const aliveInterval = normalizeKeepaliveInt("ClientAliveInterval", clientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL);
+  const aliveCountMax = normalizeKeepaliveInt("ClientAliveCountMax", clientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX);
+
   const hostname = `${host}.${apex}`;
   const homeDir = userHomeDir(sshUser);
   const cfg = join(homeDir, ".config", company, `${host}-ssh`);
@@ -378,7 +408,8 @@ function installLocal({
 
   const runner = join(cfg, "run-tunnel.sh");
   // Use --token-file so the secret tunnel token is never exposed in `ps` argv or env.
-  const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
+  // Pass --protocol explicitly (default http2) to prevent UDP/QUIC NAT idle drops on Wi-Fi/consumer routers.
+  const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel --protocol ${shQuote(protocol)} run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
   changed = writeIfChanged(runner, script, 0o755) || changed;
 
   // Stage root-executed SSH CA installer and /etc/ssh/ inputs strictly inside an
@@ -403,6 +434,9 @@ function installLocal({
     "PasswordAuthentication no",
     "KbdInteractiveAuthentication no",
     "AuthorizedKeysFile none",
+    "# Keep Cloudflare Access SSH WebSocket/tunnel streams alive across idle periods and brief network blips.",
+    `ClientAliveInterval ${aliveInterval}`,
+    `ClientAliveCountMax ${aliveCountMax}`,
     "",
   ].join("\n");
   writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644);
@@ -453,7 +487,7 @@ if ! sshd -t; then
 fi
 
 echo "==> 3. Effective settings (AuthorizedKeysFile omitted when set to none)"
-sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|allowusers|pubkeyauthentication) ' || true
+sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|allowusers|pubkeyauthentication|clientaliveinterval|clientalivecountmax) ' || true
 
 echo "==> Done. macOS sshd is socket-activated, so new connections use the updated config without a reload."
 `;
@@ -520,6 +554,9 @@ export async function provisionCloudflareAccess({
   sshUser = userInfo().username,
   omlxHost = "",
   omlxPort = "8000",
+  tunnelProtocol = DEFAULT_TUNNEL_PROTOCOL,
+  clientAliveInterval = DEFAULT_CLIENT_ALIVE_INTERVAL,
+  clientAliveCountMax = DEFAULT_CLIENT_ALIVE_COUNT_MAX,
   skipLaunchAgent = false,
   stageDir = "",
   onStep = () => {},
@@ -528,6 +565,10 @@ export async function provisionCloudflareAccess({
     ? emails
     : String(emails || "").split(",").map((p) => p.trim()).filter(Boolean);
   if (emailList.length === 0) throw new Error("EMAILS is empty");
+
+  const protocol = normalizeTunnelProtocol(tunnelProtocol);
+  const aliveInterval = normalizeKeepaliveInt("ClientAliveInterval", clientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL);
+  const aliveCountMax = normalizeKeepaliveInt("ClientAliveCountMax", clientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX);
 
   const binary = findCloudflared();
   if (!binary) throw new Error("cloudflared not found (brew install cloudflared)");
@@ -574,7 +615,7 @@ export async function provisionCloudflareAccess({
     });
   }
 
-  onStep("install_local", { sshUser, skipLaunchAgent });
+  onStep("install_local", { sshUser, skipLaunchAgent, tunnelProtocol: protocol });
   const { agent, logout, caInstaller, tunnelChanged } = installLocal({
     company,
     host,
@@ -586,6 +627,9 @@ export async function provisionCloudflareAccess({
     runToken,
     caPub,
     binary,
+    tunnelProtocol: protocol,
+    clientAliveInterval: aliveInterval,
+    clientAliveCountMax: aliveCountMax,
     skipLaunchAgent,
     stageDir,
   });
@@ -596,7 +640,7 @@ export async function provisionCloudflareAccess({
     omlxHostname,
     tunnelChanged,
     summary: {
-      tunnel: { state: tunnelCreated ? "created" : "present", id: tunnelId },
+      tunnel: { state: tunnelCreated ? "created" : "present", id: tunnelId, protocol },
       ingress: {
         state: ingressChanged ? "updated" : "present",
         ssh: `${sshHostname} -> ssh://localhost:22`,
@@ -723,9 +767,21 @@ export async function verifyCloudflareAccess({
   return failures;
 }
 
-export function formatProvisionSummaryText({ summary, host, sshHostname, omlxHostname, sshUser, binary }) {
+export function formatProvisionSummaryText({
+  summary,
+  host,
+  sshHostname,
+  omlxHostname,
+  sshUser,
+  binary,
+  serverAliveInterval = DEFAULT_SERVER_ALIVE_INTERVAL,
+  serverAliveCountMax = DEFAULT_SERVER_ALIVE_COUNT_MAX,
+}) {
+  const aliveInterval = normalizeKeepaliveInt("ServerAliveInterval", serverAliveInterval, DEFAULT_SERVER_ALIVE_INTERVAL);
+  const aliveCountMax = normalizeKeepaliveInt("ServerAliveCountMax", serverAliveCountMax, DEFAULT_SERVER_ALIVE_COUNT_MAX);
+  const protoSuffix = summary?.tunnel?.protocol ? ` protocol=${summary.tunnel.protocol}` : "";
   const lines = [
-    `tunnel: ${summary.tunnel.state} ${summary.tunnel.id}`,
+    `tunnel: ${summary.tunnel.state} ${summary.tunnel.id}${protoSuffix}`,
     `ingress: ${summary.ingress.state} ${summary.ingress.ssh}${summary.ingress.omlx ? `, ${summary.ingress.omlx}` : ""}`,
     `dns: ${summary.dns.ssh} ${sshHostname}`,
   ];
@@ -750,7 +806,9 @@ export function formatProvisionSummaryText({ summary, host, sshHostname, omlxHos
     `  ProxyCommand ${binary} --edge-ip-version 4 access ssh --hostname %h`,
     `  IdentityFile ~/.cloudflared/${sshHostname}-cf_key`,
     `  CertificateFile ~/.cloudflared/${sshHostname}-cf_key-cert.pub`,
-    "  IdentitiesOnly yes"
+    "  IdentitiesOnly yes",
+    `  ServerAliveInterval ${aliveInterval}`,
+    `  ServerAliveCountMax ${aliveCountMax}`
   );
   return lines.join("\n");
 }

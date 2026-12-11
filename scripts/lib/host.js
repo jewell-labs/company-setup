@@ -42,9 +42,16 @@ import {
   writeFileAtomic,
 } from "./common.js";
 import {
+  DEFAULT_CLIENT_ALIVE_COUNT_MAX,
+  DEFAULT_CLIENT_ALIVE_INTERVAL,
+  DEFAULT_SERVER_ALIVE_COUNT_MAX,
+  DEFAULT_SERVER_ALIVE_INTERVAL,
+  DEFAULT_TUNNEL_PROTOCOL,
   checkEdgeAccess,
   formatProvisionSummaryText,
   keychainToken,
+  normalizeKeepaliveInt,
+  normalizeTunnelProtocol,
   provisionCloudflareAccess,
   verifyCloudflareAccess,
 } from "./cloudflare-access.js";
@@ -108,10 +115,25 @@ export async function verifyHost(cfg) {
     }
   }
 
+  const wantProto = normalizeTunnelProtocol(cfg.tunnelProtocol ?? DEFAULT_TUNNEL_PROTOCOL);
+  const tunnelRunnerPath = join(home, ".config", company, `${hostName}-ssh`, "run-tunnel.sh");
+  if (existsSync(tunnelRunnerPath)) {
+    const runnerBody = readFileSync(tunnelRunnerPath, "utf8");
+    if (new RegExp(`--protocol\\s+['"]?${wantProto}['"]?(?:\\s|$)`).test(runnerBody)) {
+      checkPass(`${tunnelRunnerPath} uses --protocol ${wantProto}`);
+    } else {
+      checkFail(`${tunnelRunnerPath} missing --protocol ${wantProto} (re-run host setup to update)`);
+    }
+  } else {
+    checkFail(`${tunnelRunnerPath} missing`);
+  }
+
   section("3. SSH Short-Lived Certificate Lockdown");
   const caPub = "/etc/ssh/cloudflare-access-ca.pub";
   const princ = `/etc/ssh/auth_principals/${sshUser}`;
   const dropin = "/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf";
+  const wantAliveInt = normalizeKeepaliveInt("ClientAliveInterval", cfg.sshdClientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL);
+  const wantAliveMax = normalizeKeepaliveInt("ClientAliveCountMax", cfg.sshdClientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX);
   if (existsSync(caPub) && statSync(caPub).size > 0) checkPass(`${caPub} present`); else checkFail(`${caPub} missing`);
   if (existsSync(princ) && statSync(princ).size > 0) checkPass(`${princ} present`); else checkFail(`${princ} missing`);
   if (existsSync(dropin)) {
@@ -120,6 +142,14 @@ export async function verifyHost(cfg) {
       checkPass(`${dropin} enforces Cloudflare Access CA + AuthorizedKeysFile none`);
     } else {
       checkFail(`${dropin} missing required certs-only directives`);
+    }
+    if (
+      new RegExp(`^\\s*ClientAliveInterval\\s+${wantAliveInt}\\s*$`, "m").test(dt) &&
+      new RegExp(`^\\s*ClientAliveCountMax\\s+${wantAliveMax}\\s*$`, "m").test(dt)
+    ) {
+      checkPass(`${dropin} sets SSH keepalives (ClientAliveInterval ${wantAliveInt}, ClientAliveCountMax ${wantAliveMax})`);
+    } else {
+      checkFail(`${dropin} missing SSH keepalives (expected ClientAliveInterval ${wantAliveInt}, ClientAliveCountMax ${wantAliveMax})`);
     }
   } else checkFail(`${dropin} missing`);
 
@@ -133,6 +163,15 @@ export async function verifyHost(cfg) {
       checkPass("Live 'sudo sshd -T' confirms Cloudflare Access CA + PasswordAuthentication no + AuthorizedKeysFile none");
     } else {
       checkFail("Live 'sudo sshd -T' did not match expected certs-only config");
+    }
+    if (
+      t.ok &&
+      new RegExp(`^clientaliveinterval\\s+${wantAliveInt}$`, "m").test(t.stdout) &&
+      new RegExp(`^clientalivecountmax\\s+${wantAliveMax}$`, "m").test(t.stdout)
+    ) {
+      checkPass(`Live 'sudo sshd -T' confirms ClientAliveInterval ${wantAliveInt} + ClientAliveCountMax ${wantAliveMax}`);
+    } else {
+      checkFail(`Live 'sudo sshd -T' missing expected keepalives (ClientAliveInterval ${wantAliveInt}, ClientAliveCountMax ${wantAliveMax})`);
     }
   } else {
     checkSkip("Live 'sudo sshd -T' check (pass --with-sudo or run with active sudo session to include)");
@@ -250,11 +289,20 @@ export async function runHostSetup(cfg) {
       sshUser,
       omlxHost: cfg.omlxEnabled ? cfg.omlxHost : "",
       omlxPort: String(cfg.omlxPort),
+      tunnelProtocol: normalizeTunnelProtocol(cfg.tunnelProtocol ?? DEFAULT_TUNNEL_PROTOCOL),
+      clientAliveInterval: normalizeKeepaliveInt("ClientAliveInterval", cfg.sshdClientAliveInterval, DEFAULT_CLIENT_ALIVE_INTERVAL),
+      clientAliveCountMax: normalizeKeepaliveInt("ClientAliveCountMax", cfg.sshdClientAliveCountMax, DEFAULT_CLIENT_ALIVE_COUNT_MAX),
       skipLaunchAgent: true,
       stageDir: sshCaStageDir,
     });
     caInstallerPath = result.summary.ssh_ca.installer;
-    say(formatProvisionSummaryText({ ...result, host: hostName, sshUser }));
+    say(formatProvisionSummaryText({
+      ...result,
+      host: hostName,
+      sshUser,
+      serverAliveInterval: cfg.serverAliveInterval ?? DEFAULT_SERVER_ALIVE_INTERVAL,
+      serverAliveCountMax: cfg.serverAliveCountMax ?? DEFAULT_SERVER_ALIVE_COUNT_MAX,
+    }));
   } catch (err) {
     die(`Cloudflare Tunnel / Access provisioning failed: ${err?.message || err}`);
   }
@@ -468,7 +516,10 @@ export async function runHostSetup(cfg) {
     const [pHost, pUser] = p.includes(":") ? p.split(":", 2) : [p, p];
     validateSlug("peer host", pHost);
     validateSlug("peer user", pUser);
-    configureSshClientPeer(pHost, apex, pUser, team, false, cfg.omlxPort, cfg.controlPersist);
+    configureSshClientPeer(pHost, apex, pUser, team, false, cfg.omlxPort, cfg.controlPersist, {
+      serverAliveInterval: cfg.serverAliveInterval,
+      serverAliveCountMax: cfg.serverAliveCountMax,
+    });
   }
 
   section("Running post-setup host verification");

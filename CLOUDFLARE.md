@@ -101,6 +101,7 @@ export EMAILS='{emails}'
 # export EMAIL_DOMAIN='{apex}'
 # export OMLX_HOST='omlx'
 # export OMLX_PORT='8000'
+# export TUNNEL_PROTOCOL='http2'
 # export SKIP_LAUNCHAGENT='1'   # when promoting tunnel to a system LaunchDaemon
 bun scripts/access-ssh-setup.js --format text
 ```
@@ -111,7 +112,7 @@ The script is idempotent. It reads `{company}-cf-admin` from Keychain and:
 2. Creates proxied CNAME `{host}.{apex}` → `{tunnel_id}.cfargotunnel.com` if missing. If a different record already owns that name, it stops. If the token cannot edit DNS but the name already resolves, it leaves DNS alone.
 3. Creates Access app `{host}-ssh` for `{emails}` if missing (session 1 month, binding cookie off). If the app exists with drift, it merges only the drifted fields while preserving existing policies and settings.
 4. Creates (or reads) the Cloudflare Access short-lived SSH CA for `{host}-ssh` (`/access/apps/{app_id}/ca`) and stages `/etc/ssh/` files + installer under `~/.config/{company}/{host}-ssh/`.
-5. Writes `~/.config/{company}/{host}-ssh/` (`tunnel.token` mode `600`, `run-tunnel.sh` using `cloudflared tunnel run --token-file` so the token never appears in `ps`) and LaunchAgent `com.{company}.{host}-ssh-tunnel` unless `SKIP_LAUNCHAGENT=1`.
+5. Writes `~/.config/{company}/{host}-ssh/` (`tunnel.token` mode `600`, `run-tunnel.sh` using `cloudflared tunnel --protocol http2 run --token-file` so the token never appears in `ps` and TCP/HTTP2 avoids UDP/QUIC NAT idle drops) and LaunchAgent `com.{company}.{host}-ssh-tunnel` unless `SKIP_LAUNCHAGENT=1`.
 6. Writes `~/.local/bin/{host}-ssh-logout`.
 
 Install the staged SSH CA and principal map on the server (one-time `sudo` step):
@@ -131,6 +132,8 @@ That writes:
   PasswordAuthentication no
   KbdInteractiveAuthentication no
   AuthorizedKeysFile none
+  ClientAliveInterval 30
+  ClientAliveCountMax 6
   ```
 
 `sshd` now trusts **only** short-lived certificates signed by Cloudflare Access for the listed principals. No passwords or static keys in `~/.ssh/authorized_keys` are needed or accepted (keep physical console or Screen Sharing available for break-glass recovery if Cloudflare is unreachable). macOS `sshd` is socket-activated, so new connections pick up the drop-in immediately after `sshd -t` passes.
@@ -153,6 +156,8 @@ Match host {host}.{apex} exec "/opt/homebrew/bin/cloudflared access ssh-gen --ho
   IdentityFile ~/.cloudflared/{host}.{apex}-cf_key
   CertificateFile ~/.cloudflared/{host}.{apex}-cf_key-cert.pub
   IdentitiesOnly yes
+  ServerAliveInterval 30
+  ServerAliveCountMax 6
 ```
 
 `Host {host}` maps the short alias to `{host}.{apex}` so `Match host {host}.{apex}` runs for both `ssh {host}` and `ssh {host}.{apex}`. On every connect, `cloudflared access ssh-gen` mints a short-lived (~4-minute) ECDSA user certificate from the cached 1-month Access session — no static SSH keys to distribute or rotate.
@@ -207,7 +212,7 @@ Do not delete unrelated product secrets.
 
 1. Zero Trust → Networks → Tunnels → `{host}-ssh` is healthy.
 2. `dig {host}.{apex}` returns Cloudflare anycast addresses (not Mesh `100.96.0.0/12`).
-3. On the server: `sudo sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication) '` shows the CA, `/etc/ssh/auth_principals/%u`, `PasswordAuthentication no`, and omits `AuthorizedKeysFile` (`none`).
+3. On the server: `sudo sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|clientaliveinterval|clientalivecountmax) '` shows the CA, `/etc/ssh/auth_principals/%u`, `PasswordAuthentication no`, `ClientAliveInterval 30`, `ClientAliveCountMax 6`, and omits `AuthorizedKeysFile` (`none`).
 4. Cold client: `ssh {host}` → browser → shell (no static key required).
 5. On the client: `ssh-keygen -L -f ~/.cloudflared/{host}.{apex}-cf_key-cert.pub` shows your email as `Key ID`, the matching principal, and a ~4-minute validity window.
 6. Second `ssh {host}` → no browser, fresh cert minted silently.
