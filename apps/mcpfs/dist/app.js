@@ -2,7 +2,7 @@
   const state = {
     tab: "overview",
     windowHours: 24,
-    devToken: "",
+    authFailed: false,
     ws: null,
     wsGen: 0,
     wsPingTimer: null,
@@ -47,9 +47,7 @@
   }
 
   function authHeaders() {
-    const h = { Accept: "application/json" };
-    if (state.devToken) h.Authorization = "Bearer " + state.devToken;
-    return h;
+    return { Accept: "application/json" };
   }
 
   function setLiveStatus(kind, label) {
@@ -63,13 +61,23 @@
     if (msg) document.getElementById("auth-banner-msg").textContent = msg;
   }
 
+  function disconnectWebSocket() {
+    state.wsGen += 1;
+    if (state.wsReconnectTimer) { clearTimeout(state.wsReconnectTimer); state.wsReconnectTimer = null; }
+    if (state.wsPingTimer) { clearInterval(state.wsPingTimer); state.wsPingTimer = null; }
+    if (state.ws) { try { state.ws.close(); } catch {} state.ws = null; }
+  }
+
   async function apiFetch(path, opts) {
     const res = await fetch(path, Object.assign({ headers: authHeaders() }, opts || {}));
     if (res.status === 401 || res.status === 403) {
+      state.authFailed = true;
+      disconnectWebSocket();
       showAuthBanner(true);
       setLiveStatus("bad", "AUTH REQUIRED");
       throw new Error("HTTP " + res.status);
     }
+    state.authFailed = false;
     showAuthBanner(false);
     if (!res.ok) throw new Error("HTTP " + res.status);
     return await res.json();
@@ -98,7 +106,7 @@
       tbody.appendChild(
         el("tr", {}, [
           el("td", { class: "mono", text: labelFn(row) }),
-          el("td", {}, [el("span", { class: "pill " + (row.source === "local" ? "local" : "remote"), text: row.source })]),
+          el("td", {}, [el("span", { class: "pill " + (String(row.source || "").startsWith("local") ? "local" : "remote"), text: row.source })]),
           el("td", { class: "mono", text: Number(row.calls).toLocaleString() }),
           el("td", { class: "mono", text: Number(row.errors).toLocaleString() }),
           el("td", { class: "mono", text: avg + " ms" }),
@@ -302,14 +310,14 @@
   async function refreshAll() {
     try {
       await Promise.all([loadStats(), loadActivity(), loadCatalog(), loadMachines()]);
+      if (!state.authFailed && !state.ws) connectWebSocket();
     } catch {}
   }
 
   function connectWebSocket() {
-    const gen = ++state.wsGen;
-    if (state.wsReconnectTimer) { clearTimeout(state.wsReconnectTimer); state.wsReconnectTimer = null; }
-    if (state.wsPingTimer) { clearInterval(state.wsPingTimer); state.wsPingTimer = null; }
-    if (state.ws) { try { state.ws.close(); } catch {} state.ws = null; }
+    if (state.authFailed) return;
+    disconnectWebSocket();
+    const gen = state.wsGen;
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const qs = new URLSearchParams();
@@ -357,9 +365,16 @@
           }
         } catch {}
       });
-      ws.addEventListener("close", () => {
+      ws.addEventListener("close", (ev) => {
         if (state.wsGen !== gen) return;
         if (state.wsPingTimer) { clearInterval(state.wsPingTimer); state.wsPingTimer = null; }
+        state.ws = null;
+        if (state.authFailed || ev.code === 4401 || ev.code === 4403) {
+          state.authFailed = true;
+          showAuthBanner(true);
+          setLiveStatus("bad", "AUTH REQUIRED");
+          return;
+        }
         setLiveStatus("warn", "POLLING");
         state.wsReconnectTimer = setTimeout(connectWebSocket, Math.min(15000, state.reconnectDelay));
         state.reconnectDelay = Math.min(15000, state.reconnectDelay * 2);
@@ -401,26 +416,15 @@
     state.filters.source = document.getElementById("filter-source").value;
     state.filters.status = document.getElementById("filter-status").value;
     loadActivity().catch(() => {});
-    connectWebSocket();
+    if (!state.authFailed) connectWebSocket();
   });
   document.getElementById("catalog-search-btn").addEventListener("click", () => loadCatalog().catch(() => {}));
   document.getElementById("catalog-search").addEventListener("keydown", (e) => {
     if (e.key === "Enter") loadCatalog().catch(() => {});
-  });
-  document.getElementById("dev-token-apply").addEventListener("click", () => {
-    const val = document.getElementById("dev-token-input").value.trim();
-    if (!val) {
-      window.location.assign("/cdn-cgi/access/login");
-      return;
-    }
-    state.devToken = val;
-    document.getElementById("dev-token-input").value = "";
-    refreshAll();
   });
   window.addEventListener("popstate", () => selectTab(tabFromPathname(location.pathname), false));
 
   selectTab(tabFromPathname(location.pathname), false);
   loadHealth();
   refreshAll();
-  connectWebSocket();
 })();
