@@ -25,6 +25,19 @@ import {
 
 const EXPIRY_SKEW_MS = 60_000;
 
+export function spawnBrokerDetached(dir = getMcpfsDir(), socketPath = getBrokerSocketPath(dir)) {
+  const brokerScript = Bun.fileURLToPath(import.meta.url);
+  const child = Bun.spawn([process.execPath, brokerScript, "--quiet"], {
+    stdin: "ignore",
+    stdout: "ignore",
+    stderr: "ignore",
+    detached: true,
+    env: { ...process.env, MCPFS_DIR: dir, MCPFS_BROKER_SOCKET: socketPath },
+  });
+  if (typeof child.unref === "function") child.unref();
+  return child;
+}
+
 export async function probeBrokerHealth(socketPath = getBrokerSocketPath()) {
   if (!isSocketPath(socketPath)) return null;
   try {

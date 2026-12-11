@@ -16,8 +16,7 @@
  */
 
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { probeBrokerHealth } from "./broker.js";
+import { probeBrokerHealth, spawnBrokerDetached } from "./broker.js";
 import {
   detectRepoSlug,
   getBrokerSocketPath,
@@ -30,19 +29,7 @@ async function ensureBrokerRunning(dir, socketPath) {
   if (healthy?.ok) return true;
   if (!existsSync(getOAuthFilePath(dir))) return false;
 
-  const brokerScript = join(dirname(Bun.fileURLToPath(import.meta.url)), "broker.js");
-  const child = Bun.spawn([process.execPath, brokerScript, "--quiet"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    detached: true,
-    env: {
-      ...process.env,
-      MCPFS_DIR: dir,
-      MCPFS_BROKER_SOCKET: socketPath,
-    },
-  });
-  if (typeof child.unref === "function") child.unref();
+  spawnBrokerDetached(dir, socketPath);
 
   for (let i = 0; i < 30; i++) {
     await Bun.sleep(50);

@@ -1,5 +1,5 @@
 /**
- * Security, crypto, redaction, SSRF, and structured logging primitives for `apps/mcpfs`.
+ * Security, crypto, redaction, SSRF, body-parsing, and structured logging primitives for `apps/mcpfs`.
  *
  * Enforces THREAT-MODEL.md invariants:
  *   - I1: Constant-time secret/token comparison (`timingSafeEqualStr`)
@@ -7,11 +7,15 @@
  *   - I3: Public HTTPS-only outbound URL validation (`resolveSafeEndpoint`, `isPrivateOrDisallowedHost`)
  *   - I12: Untrusted text sanitization (`sanitizeUntrustedText`)
  *   - 05-mcpfs.md: Strict `ERROR_CLASSES` enum, Varlock + structural regex secret redaction,
- *     AES-GCM envelope encryption, unbiased `act_<base62>` IDs, and `requestId` JSON logging (`06-logging.md`).
+ *     AES-GCM envelope encryption, unbiased `act_<base62>` IDs, and `requestId` JSON logging.
  */
 
 const TEXT_ENC = new TextEncoder();
 const TEXT_DEC = new TextDecoder();
+
+export const APP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
+export const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+export const MAX_BUNDLED_TOOL_BYTES = 64 * 1024;
 
 export const ERROR_CLASSES = new Set([
   "timeout",
@@ -65,6 +69,20 @@ export function logJson(level, requestId, service, message, extra = {}) {
       ...extra,
     })
   );
+}
+
+export function parseAllowedEmails(env) {
+  return String(env?.ALLOWED_EMAILS || "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean);
+}
+
+export function isEmailAllowlisted(email, env) {
+  const allowed = parseAllowedEmails(env);
+  if (allowed.length === 0) return false;
+  const clean = String(email || "").trim().toLowerCase();
+  return Boolean(clean) && allowed.some((a) => timingSafeEqualStr(a, clean));
 }
 
 /**
@@ -122,6 +140,44 @@ export async function readBoundedBodyText(req, maxBytes = 256 * 1024) {
 }
 
 /**
+ * Parse a byte-bounded JSON request body into `{ ok, data } | { ok: false, status, error }`.
+ */
+export async function readJsonBody(request, maxBytes = 256 * 1024) {
+  let raw;
+  try {
+    raw = await readBoundedBodyText(request, maxBytes);
+  } catch (e) {
+    return { ok: false, status: e?.status || 413, error: "Payload too large" };
+  }
+  try {
+    return { ok: true, data: JSON.parse(raw) };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON" };
+  }
+}
+
+/**
+ * Parse a byte-bounded `application/json` or `application/x-www-form-urlencoded` body.
+ */
+export async function readFormOrJsonBody(request, maxBytes = 16 * 1024) {
+  let raw;
+  try {
+    raw = await readBoundedBodyText(request, maxBytes);
+  } catch (e) {
+    return { ok: false, status: e?.status || 413, error: "Payload too large" };
+  }
+  const ct = (request.headers.get("content-type") || "").toLowerCase();
+  if (ct.includes("application/json")) {
+    try {
+      return { ok: true, data: JSON.parse(raw) };
+    } catch {
+      return { ok: false, status: 400, error: "Invalid JSON" };
+    }
+  }
+  return { ok: true, data: Object.fromEntries(new URLSearchParams(raw).entries()) };
+}
+
+/**
  * Strip ANSI escape sequences, control characters, and Unicode bidi overrides (THREAT-MODEL.md I12).
  */
 export function sanitizeUntrustedText(value, maxLen = 256) {
@@ -129,7 +185,6 @@ export function sanitizeUntrustedText(value, maxLen = 256) {
   let stripped = "";
   for (let i = 0; i < raw.length; i++) {
     const code = raw.charCodeAt(i);
-    // Strip ANSI CSI escape sequences (ESC '[' ... final byte 0x40-0x7E)
     if (code === 0x1b && raw.charCodeAt(i + 1) === 0x5b) {
       i += 2;
       while (i < raw.length) {
@@ -139,7 +194,6 @@ export function sanitizeUntrustedText(value, maxLen = 256) {
       }
       continue;
     }
-    // Replace ASCII control chars, DEL, zero-width & Unicode bidi overrides with spaces
     if (
       code <= 0x1f ||
       code === 0x7f ||
@@ -191,7 +245,6 @@ export function isPrivateOrDisallowedHost(hostname) {
       return true;
     }
   }
-  // Reject integer/octal/hex IPv4 forms (e.g. 2130706433 or 0x7f000001)
   if (/^(0x[0-9a-f]+|[0-9]+)$/i.test(h)) return true;
   return false;
 }
@@ -260,7 +313,8 @@ export function base64UrlEncode(bytes) {
 }
 
 export function base64UrlDecode(str) {
-  const padded = String(str).replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (String(str).length % 4)) % 4);
+  const s = String(str ?? "");
+  const padded = s.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (s.length % 4)) % 4);
   const bin = atob(padded);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
@@ -317,22 +371,22 @@ export async function decryptSecret(envelope, masterKey) {
 
 /**
  * Combined Varlock-style registered-secret scrubber (>= 12 chars across raw, URL,
- * base64, base64-nopad, base64url) + structural token regex scrubber.
+ * base64, base64-nopad, base64url) + declarative structural token regex scrubber.
  */
 const MIN_REDACT_LEN = 12;
 
-const STRUCTURAL_SECRET_PATTERNS = [
-  /(authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[^\s"',;}{]+/gi,
-  /\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi,
-  /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g,
-  /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
-  /\b(?:sk_live|sk_test|rk_live|rk_test)_[A-Za-z0-9]{16,}\b/g,
-  /\b(?:sk-ant-|sk-proj-|xai-|mcpfs_at_|mcpfs_rt_|mcpfs_dev_)[A-Za-z0-9._-]{12,}\b/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
-  /("(?:access_token|refresh_token|client_secret|api_key|apikey|password|secret|token)"\s*:\s*")[^"]{6,}(")/gi,
-  /(https?:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi,
+const STRUCTURAL_REDACTION_RULES = [
+  [/(authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[^\s"',;}{]+/gi, "$1[REDACTED]"],
+  [/\b((?:bearer|basic)\s+)[A-Za-z0-9._~+/=-]{16,}\b/gi, "$1[REDACTED]"],
+  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g, "[REDACTED]"],
+  [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b/g, "[REDACTED]"],
+  [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED]"],
+  [/\b(?:sk_live|sk_test|rk_live|rk_test)_[A-Za-z0-9]{16,}\b/g, "[REDACTED]"],
+  [/\b(?:sk-ant-|sk-proj-|xai-|mcpfs_at_|mcpfs_rt_|mcpfs_dev_)[A-Za-z0-9._-]{12,}\b/g, "[REDACTED]"],
+  [/\bAKIA[0-9A-Z]{16}\b/g, "[REDACTED]"],
+  [/\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g, "[REDACTED]"],
+  [/("(?:access_token|refresh_token|client_secret|api_key|apikey|password|secret|token)"\s*:\s*")[^"]{6,}(")/gi, "$1[REDACTED]$2"],
+  [/(https?:\/\/[^/\s:@]+:)[^/\s@]+(@)/gi, "$1[REDACTED]$2"],
 ];
 
 function toBase64(str) {
@@ -348,13 +402,10 @@ export function buildRedactionPatterns(registeredSecrets = []) {
     const s = String(raw || "").trim();
     if (s.length < MIN_REDACT_LEN) continue;
     variants.add(s);
-    // Auth-scheme inner token
     const m = s.match(/^(?:bearer|basic|token)\s+(.+)$/i);
     if (m && m[1].length >= MIN_REDACT_LEN) variants.add(m[1]);
-    // URL-encoded
     const enc = encodeURIComponent(s);
     if (enc.length >= MIN_REDACT_LEN) variants.add(enc);
-    // Base64, base64-nopad, base64url
     const b64 = toBase64(s);
     variants.add(b64);
     variants.add(b64.replace(/=+$/g, ""));
@@ -370,13 +421,9 @@ export function redactText(input, registeredPatterns = []) {
       out = out.split(pat).join("[REDACTED]");
     }
   }
-  out = out.replace(STRUCTURAL_SECRET_PATTERNS[0], "$1[REDACTED]");
-  out = out.replace(STRUCTURAL_SECRET_PATTERNS[1], "$1[REDACTED]");
-  for (let i = 2; i <= 8; i++) {
-    out = out.replace(STRUCTURAL_SECRET_PATTERNS[i], "[REDACTED]");
+  for (const [regex, replacement] of STRUCTURAL_REDACTION_RULES) {
+    out = out.replace(regex, replacement);
   }
-  out = out.replace(STRUCTURAL_SECRET_PATTERNS[9], "$1[REDACTED]$2");
-  out = out.replace(STRUCTURAL_SECRET_PATTERNS[10], "$1[REDACTED]$2");
   return out;
 }
 

@@ -226,7 +226,7 @@ deny = [
   "Read(~/.agents/mcpfs/oauth*.json)",
   "Bash(curl *--unix-socket*)",
   "Bash(curl *--abstract-unix-socket*)",
-  "Bash(*agents/mcpfs*)",
+  "Bash(*agents/mcpfs/*)",
   "Bash(*broker.sock*)",
   "Bash(*headers-helper*)",
   "Read(~/.omlx/api-key)",

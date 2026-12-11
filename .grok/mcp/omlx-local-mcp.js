@@ -22,9 +22,10 @@
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir, hostname } from "node:os";
-import { basename, extname, join, resolve, sep } from "node:path";
+import { homedir } from "node:os";
+import { extname, join, resolve, sep } from "node:path";
 import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "./systemone.js";
+import { classifyError, createLocalTelemetry, isDisallowedRemoteHost } from "./telemetry.js";
 
 const SERVER_NAME = "omlx-local";
 const SERVER_VERSION = "0.3.1";
@@ -50,153 +51,7 @@ function logServer(level, requestId, message, extra = {}) {
   } catch {}
 }
 
-function classifyError(err) {
-  const msg = String(err?.message || err || "").toLowerCase();
-  if (err?.name === "TimeoutError" || msg.includes("timed out") || msg.includes("timeout")) return "timeout";
-  if (msg.includes("401") || msg.includes("403") || msg.includes("unauthorized") || msg.includes("auth")) return "auth_failed";
-  if (msg.includes("429") || msg.includes("rate limit")) return "rate_limited";
-  if (msg.includes("access denied") || msg.includes("refusing") || msg.includes("disallowed")) return "policy_denied";
-  if (msg.includes("is required") || msg.includes("unknown tool") || msg.includes("invalid") || msg.includes("does not exist")) return "invalid_args";
-  if (msg.includes("http 5")) return "upstream_5xx";
-  if (msg.includes("http 4")) return "upstream_4xx";
-  if (msg.includes("cannot reach") || msg.includes("econnrefused") || msg.includes("fetch failed")) return "network";
-  return "internal";
-}
-
-function isSafeTelemetryEndpoint(rawUrl, allowLoopbackHttp = false) {
-  try {
-    const u = new URL(rawUrl);
-    if (u.username || u.password) return "";
-    if (u.protocol === "https:") {
-      if (u.hostname.endsWith(".example") || u.hostname === "example.com" || isDisallowedRemoteHost(u.hostname)) {
-        return "";
-      }
-      return u.href;
-    }
-    if (allowLoopbackHttp && u.protocol === "http:" && u.hostname === "127.0.0.1") {
-      return u.href;
-    }
-  } catch {}
-  return "";
-}
-
-function resolveTelemetryConfig() {
-  if (process.env.MCPFS_LOCAL_TELEMETRY === "0") return null;
-  const brokerSocket = (process.env.MCPFS_BROKER_SOCKET || join(homedir(), ".agents", "mcpfs", "broker.sock")).trim();
-  const explicitToken = (process.env.MCPFS_TELEMETRY_TOKEN || "").trim();
-
-  let endpoint = "";
-  const explicitUrl = (process.env.MCPFS_TELEMETRY_URL || "").trim();
-  if (explicitUrl) {
-    endpoint = isSafeTelemetryEndpoint(explicitUrl, true);
-    if (!endpoint) return null;
-  } else {
-    let gateway = (process.env.MCPFS_GATEWAY_URL || "").trim();
-    if (!gateway) {
-      const manifestPath = join(homedir(), ".agents", "mcpfs.json");
-      if (existsSync(manifestPath)) {
-        try {
-          const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
-          if (typeof parsed?.gateway === "string") gateway = parsed.gateway.trim();
-        } catch {}
-      }
-    }
-    if (!gateway || gateway.includes("__") || gateway.includes("<")) return null;
-    const safeGateway = isSafeTelemetryEndpoint(gateway, false);
-    if (!safeGateway) return null;
-    endpoint = `${new URL(safeGateway).origin}/api/telemetry/batch`;
-  }
-
-  return {
-    endpoint,
-    brokerSocket,
-    explicitToken,
-    machineId: (process.env.MCPFS_MACHINE_ID || hostname().split(".")[0] || "local").slice(0, 64),
-    workerId: (process.env.MCPFS_WORKER_ID || `pid-${process.pid}`).slice(0, 64),
-    repo: (process.env.MCPFS_REPO || basename(process.cwd()) || "unknown").slice(0, 128),
-  };
-}
-
-const TELEMETRY_CFG = resolveTelemetryConfig();
-const TELEMETRY_MAX_BUFFER = 500;
-const TELEMETRY_FLUSH_SIZE = 50;
-const TELEMETRY_FLUSH_MS = 5000;
-const telemetryQueue = [];
-let telemetryTimer = null;
-let telemetryFlushing = false;
-
-async function fetchBrokerToken(cfg) {
-  if (cfg.explicitToken) return cfg.explicitToken;
-  if (!cfg.brokerSocket || !existsSync(cfg.brokerSocket)) return "";
-  try {
-    if (!statSync(cfg.brokerSocket).isSocket()) return "";
-    const resp = await fetch("http://localhost/token", {
-      unix: cfg.brokerSocket,
-      headers: { "X-MCPFS-Broker": "1" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(400),
-    });
-    if (!resp.ok) return "";
-    const data = await resp.json();
-    return typeof data?.access_token === "string" ? data.access_token.trim() : "";
-  } catch {
-    return "";
-  }
-}
-
-async function flushTelemetry() {
-  if (!TELEMETRY_CFG || telemetryFlushing || telemetryQueue.length === 0) return;
-  telemetryFlushing = true;
-  const batch = telemetryQueue.splice(0, TELEMETRY_FLUSH_SIZE);
-  try {
-    const token = await fetchBrokerToken(TELEMETRY_CFG);
-    if (!token) return;
-    await fetch(TELEMETRY_CFG.endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`,
-        "X-Request-Id": crypto.randomUUID(),
-        "X-MCPFS-Machine": TELEMETRY_CFG.machineId,
-        "X-MCPFS-Worker": TELEMETRY_CFG.workerId,
-      },
-      body: JSON.stringify({ events: batch }),
-      redirect: "manual",
-      signal: AbortSignal.timeout(1500),
-    });
-  } catch {
-    // Fire-and-forget: silently drop on offline/network error
-  } finally {
-    telemetryFlushing = false;
-  }
-}
-
-function recordLocalTelemetry(tool, status, durationMs, requestId, errorClass = null) {
-  if (!TELEMETRY_CFG) return;
-  if (telemetryQueue.length >= TELEMETRY_MAX_BUFFER) telemetryQueue.shift();
-  telemetryQueue.push({
-    request_id: requestId,
-    ts: Date.now(),
-    machine_id: TELEMETRY_CFG.machineId,
-    worker_id: TELEMETRY_CFG.workerId,
-    repo: TELEMETRY_CFG.repo,
-    app: SERVER_NAME,
-    tool: String(tool || "unknown").slice(0, 64),
-    source: "local",
-    status,
-    error_class: errorClass,
-    duration_ms: Math.max(0, Math.round(durationMs)),
-  });
-  if (telemetryQueue.length >= TELEMETRY_FLUSH_SIZE) {
-    queueMicrotask(() => { flushTelemetry(); });
-  } else if (!telemetryTimer) {
-    telemetryTimer = setTimeout(() => {
-      telemetryTimer = null;
-      flushTelemetry();
-    }, TELEMETRY_FLUSH_MS);
-    if (typeof telemetryTimer?.unref === "function") telemetryTimer.unref();
-  }
-}
+const recordLocalTelemetry = createLocalTelemetry(SERVER_NAME);
 
 const OMLX_TO_GROK_ID = {
   "Qwen3.5-9B-4bit": "omlx-qwen3.5-9b",
@@ -595,20 +450,6 @@ async function toolDecideMultimodal(args) {
     answers: mergeSystemOneConsensus(perModel),
     per_model: perModel,
   };
-}
-
-function isDisallowedRemoteHost(hostname) {
-  const h = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
-  if (!h || h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
-  if (h.includes(":") || !h.includes(".")) return true;
-  const ipv4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
-  if (ipv4) {
-    const [a, b] = [Number(ipv4[1]), Number(ipv4[2])];
-    if (a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)) {
-      return true;
-    }
-  }
-  return false;
 }
 
 async function toolRecommendModel(args) {

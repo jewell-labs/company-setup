@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
  * Central `mcpfs` Cloudflare Worker Deployer
- * (00-core.md typed NDJSON + 02-cloudflare-cd.md 3-endpoint live verification).
+ * (00-core.md typed NDJSON `{ type, ts, data }` + 02-cloudflare-cd.md live verification).
  *
  * Usage:
  *   bun apps/mcpfs/deploy.js [--allowed-emails "a@domain,b@domain"]
@@ -15,7 +15,7 @@ const APP_DIR = dirname(Bun.fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(APP_DIR, "..", "..");
 
 function emit(type, data = {}) {
-  process.stdout.write(JSON.stringify({ type, ts: new Date().toISOString(), ...data }) + "\n");
+  process.stdout.write(JSON.stringify({ type, ts: new Date().toISOString(), data }) + "\n");
 }
 
 function sh(cmd, opts = {}) {
@@ -73,18 +73,15 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
   const shaRes = sh(["git", "rev-parse", "--short", "HEAD"], { cwd: REPO_ROOT });
   const shortSha = shaRes.ok ? shaRes.stdout.trim() : "dev";
 
+  // Derive deploy config directly from canonical wrangler.jsonc so bindings never drift
+  const baseWrangler = JSON.parse(readFileSync(join(APP_DIR, "wrangler.jsonc"), "utf8"));
   const deployConfigPath = join(APP_DIR, "wrangler.deploy.jsonc");
   const deployConfig = {
+    ...baseWrangler,
     name: workerName,
-    main: "src/index.js",
-    compatibility_date: "2026-12-08",
-    compatibility_flags: ["nodejs_compat", "global_fetch_strictly_public"],
-    workers_dev: false,
-    preview_urls: false,
-    observability: { enabled: true },
     routes: [{ pattern: fqdn, custom_domain: true }],
-    assets: { directory: "./dist", not_found_handling: "single-page-application", binding: "ASSETS" },
     vars: {
+      ...baseWrangler.vars,
       APP_NAME: workerName,
       APP_VERSION: version,
       APP_COMMIT: shortSha,
@@ -92,15 +89,9 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
       ALLOWED_EMAILS: allowedEmails,
       CF_ACCESS_TEAM_DOMAIN: String(cfg.cfAccessTeamDomain || process.env.CF_ACCESS_TEAM_DOMAIN || "").trim(),
       CF_ACCESS_AUD: String(cfg.cfAccessAud || process.env.CF_ACCESS_AUD || "").trim(),
-      ARTIFACTS_CATALOG_REPO: "mcpfs-catalog",
-      ACCESS_TOKEN_TTL_SECS: "900",
-      REFRESH_TOKEN_TTL_SECS: "2592000",
     },
-    durable_objects: { bindings: [{ name: "ACCOUNTS", class_name: "McpfsAccount" }] },
-    migrations: [{ tag: "v1", new_sqlite_classes: ["McpfsAccount"] }],
-    worker_loaders: [{ binding: "LOADER" }],
-    artifacts: [{ binding: "ARTIFACTS", namespace: "mcpfs" }],
   };
+  delete deployConfig.$schema;
 
   try {
     writeFileSync(deployConfigPath, JSON.stringify(deployConfig, null, 2) + "\n", "utf8");
@@ -114,7 +105,6 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
     try { rmSync(deployConfigPath, { force: true }); } catch {}
   }
 
-  // Mandatory 02-cloudflare-cd.md live HTTP checks
   let healthOk = false;
   for (let i = 0; i < 6; i++) {
     try {
@@ -127,7 +117,7 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
         }
       }
     } catch {}
-    await new Promise((r) => setTimeout(r, 2500));
+    await Bun.sleep(2500);
   }
 
   if (healthOk) {

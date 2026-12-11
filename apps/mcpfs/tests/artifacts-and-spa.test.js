@@ -263,6 +263,12 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
       expect(html).toContain("Authorized Machines (OAuth 2.1)");
       expect(html).not.toContain(".innerHTML");
     }
+    const appJsResp = await fetch(`${BASE_URL}/app.js`);
+    expect(appJsResp.status).toBe(200);
+    const appJs = await appJsResp.text();
+    expect(appJs).toContain("scheduleStatsRefresh");
+    expect(appJs).not.toContain(".innerHTML");
+    expect((await fetch(`${BASE_URL}/styles.css`)).status).toBe(200);
 
     // Also ensure deploy.js exists and is valid JS syntax
     expect(existsSync(join(APP_DIR, "deploy.js"))).toBe(true);

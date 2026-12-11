@@ -26,7 +26,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, extname, join, resolve, sep } from "node:path";
-import { probeBrokerHealth, startBroker } from "./broker.js";
+import { probeBrokerHealth, spawnBrokerDetached, startBroker } from "./broker.js";
 import {
   computePkceChallenge,
   defaultMachineName,
@@ -354,16 +354,7 @@ async function cmdLogin(flags) {
     dir
   );
 
-  // Ensure broker is running detached
-  const brokerScript = join(dirname(Bun.fileURLToPath(import.meta.url)), "broker.js");
-  const child = Bun.spawn([process.execPath, brokerScript, "--quiet"], {
-    stdin: "ignore",
-    stdout: "ignore",
-    stderr: "ignore",
-    detached: true,
-    env: { ...process.env, MCPFS_DIR: dir, MCPFS_BROKER_SOCKET: getBrokerSocketPath(dir) },
-  });
-  if (typeof child.unref === "function") child.unref();
+  spawnBrokerDetached(dir, getBrokerSocketPath(dir));
 
   emitEvent("done", { cmd: "login", ok: true, machine_id: tok.machine_id, machine_name: machineName, gateway: gatewayOrigin });
 }
@@ -507,15 +498,7 @@ async function main() {
   if (cmd === "broker") {
     if (flags.daemon) {
       const dir = getMcpfsDir();
-      const brokerScript = join(dirname(Bun.fileURLToPath(import.meta.url)), "broker.js");
-      const child = Bun.spawn([process.execPath, brokerScript, "--quiet"], {
-        stdin: "ignore",
-        stdout: "ignore",
-        stderr: "ignore",
-        detached: true,
-        env: { ...process.env, MCPFS_DIR: dir, MCPFS_BROKER_SOCKET: getBrokerSocketPath(dir) },
-      });
-      if (typeof child.unref === "function") child.unref();
+      const child = spawnBrokerDetached(dir, getBrokerSocketPath(dir));
       emitEvent("done", { cmd: "broker", daemon: true, pid: child.pid });
       return;
     }

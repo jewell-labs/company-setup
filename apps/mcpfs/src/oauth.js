@@ -11,42 +11,32 @@
  *   - Local dev tests may supply `X-Dev-Auth-Email` ONLY when
  *     `env.ALLOW_DEV_OAUTH_BYPASS === "true"` (never set in production wrangler.jsonc).
  *   - Redirect URIs are strictly limited to loopback `http://127.0.0.1:<port>/callback`.
- *   - Refresh-token rotation immediately revokes the entire token family on reuse.
  */
 
-import { readBoundedBodyText, sanitizeUntrustedText, sha256Base64Url, timingSafeEqualStr } from "./security.js";
+import {
+  base64UrlDecode,
+  parseAllowedEmails,
+  readBoundedBodyText,
+  readFormOrJsonBody,
+  sanitizeUntrustedText,
+  sha256Base64Url,
+  timingSafeEqualStr,
+} from "./security.js";
+
+export { parseAllowedEmails };
 
 const MAX_OAUTH_BODY_BYTES = 16 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const TEAM_DOMAIN_RE = /^[a-z0-9][a-z0-9.-]{1,126}\.cloudflareaccess\.com$/i;
-const jwksCache = new Map(); // teamDomain -> { keys, fetchedAt }
-
-export function parseAllowedEmails(env) {
-  return String(env?.ALLOWED_EMAILS || "")
-    .split(",")
-    .map((e) => e.trim().toLowerCase())
-    .filter(Boolean);
-}
-
-function base64UrlToBytes(b64u) {
-  const norm = String(b64u || "").replace(/-/g, "+").replace(/_/g, "/");
-  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
-  const bin = atob(norm + pad);
-  const out = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
-  return out;
-}
+const jwksCache = new Map();
 
 function decodeJwtJsonPart(part) {
-  const bytes = base64UrlToBytes(part);
-  return JSON.parse(new TextDecoder().decode(bytes));
+  return JSON.parse(new TextDecoder().decode(base64UrlDecode(part)));
 }
 
 async function fetchTeamJwks(teamDomain, forceRefresh = false) {
   const domain = String(teamDomain || "").trim().toLowerCase();
-  if (!TEAM_DOMAIN_RE.test(domain)) {
-    throw new Error("Invalid CF_ACCESS_TEAM_DOMAIN");
-  }
+  if (!TEAM_DOMAIN_RE.test(domain)) throw new Error("Invalid CF_ACCESS_TEAM_DOMAIN");
   const cached = jwksCache.get(domain);
   if (!forceRefresh && cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
     return cached.keys;
@@ -57,11 +47,8 @@ async function fetchTeamJwks(teamDomain, forceRefresh = false) {
     redirect: "manual",
     signal: AbortSignal.timeout(5000),
   });
-  if (!resp.ok) {
-    throw new Error(`Failed to fetch Cloudflare Access certs (HTTP ${resp.status})`);
-  }
-  const raw = await readBoundedBodyText(resp, 64 * 1024);
-  const parsed = JSON.parse(raw);
+  if (!resp.ok) throw new Error(`Failed to fetch Cloudflare Access certs (HTTP ${resp.status})`);
+  const parsed = JSON.parse(await readBoundedBodyText(resp, 64 * 1024));
   const keys = Array.isArray(parsed?.keys) ? parsed.keys : [];
   jwksCache.set(domain, { keys, fetchedAt: Date.now() });
   return keys;
@@ -72,8 +59,7 @@ async function fetchTeamJwks(teamDomain, forceRefresh = false) {
  * Accepts an optional `jwksOverride` array for offline deterministic unit testing.
  */
 export async function verifyCloudflareAccessJwt(token, { teamDomain, expectedAud, jwksOverride = null } = {}) {
-  const raw = String(token || "").trim();
-  const parts = raw.split(".");
+  const parts = String(token || "").trim().split(".");
   if (parts.length !== 3) return { ok: false, reason: "malformed_jwt" };
 
   let header;
@@ -82,28 +68,20 @@ export async function verifyCloudflareAccessJwt(token, { teamDomain, expectedAud
   try {
     header = decodeJwtJsonPart(parts[0]);
     payload = decodeJwtJsonPart(parts[1]);
-    signature = base64UrlToBytes(parts[2]);
+    signature = base64UrlDecode(parts[2]);
   } catch {
     return { ok: false, reason: "malformed_jwt" };
   }
 
-  if (header?.alg !== "RS256" || !header?.kid) {
-    return { ok: false, reason: "unsupported_jwt_alg" };
-  }
+  if (header?.alg !== "RS256" || !header?.kid) return { ok: false, reason: "unsupported_jwt_alg" };
 
   const cleanDomain = String(teamDomain || "").trim().toLowerCase();
   const cleanAud = String(expectedAud || "").trim();
-  if (!TEAM_DOMAIN_RE.test(cleanDomain) || !cleanAud) {
-    return { ok: false, reason: "access_config_missing" };
-  }
+  if (!TEAM_DOMAIN_RE.test(cleanDomain) || !cleanAud) return { ok: false, reason: "access_config_missing" };
 
   const nowSec = Math.floor(Date.now() / 1000);
-  if (!Number.isFinite(Number(payload?.exp)) || Number(payload.exp) <= nowSec) {
-    return { ok: false, reason: "jwt_expired" };
-  }
-  if (payload?.nbf !== undefined && Number(payload.nbf) > nowSec + 30) {
-    return { ok: false, reason: "jwt_not_yet_valid" };
-  }
+  if (!Number.isFinite(Number(payload?.exp)) || Number(payload.exp) <= nowSec) return { ok: false, reason: "jwt_expired" };
+  if (payload?.nbf !== undefined && Number(payload.nbf) > nowSec + 30) return { ok: false, reason: "jwt_not_yet_valid" };
   if (!timingSafeEqualStr(String(payload?.iss || "").toLowerCase(), `https://${cleanDomain}`)) {
     return { ok: false, reason: "jwt_issuer_mismatch" };
   }
@@ -119,45 +97,33 @@ export async function verifyCloudflareAccessJwt(token, { teamDomain, expectedAud
     keys = await fetchTeamJwks(cleanDomain, true);
     jwk = keys.find((k) => k?.kid === header.kid && k?.kty === "RSA");
   }
-  if (!jwk) {
-    return { ok: false, reason: "jwt_key_not_found" };
-  }
+  if (!jwk) return { ok: false, reason: "jwt_key_not_found" };
 
-  const cryptoKey = await crypto.subtle.importKey(
-    "jwk",
-    jwk,
-    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
-    false,
-    ["verify"]
+  const cryptoKey = await crypto.subtle.importKey("jwk", jwk, { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" }, false, ["verify"]);
+  const validSig = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    cryptoKey,
+    signature,
+    new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
   );
-  const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
-  const validSig = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
-  if (!validSig) {
-    return { ok: false, reason: "jwt_signature_invalid" };
-  }
+  if (!validSig) return { ok: false, reason: "jwt_signature_invalid" };
 
   const email = String(payload?.email || "").trim().toLowerCase();
-  if (!email || !email.includes("@")) {
-    return { ok: false, reason: "jwt_missing_email" };
-  }
+  if (!email || !email.includes("@")) return { ok: false, reason: "jwt_missing_email" };
   return { ok: true, email, payload };
 }
 
 function extractAccessJwt(request) {
   const hdr = (request.headers.get("cf-access-jwt-assertion") || "").trim();
   if (hdr) return hdr;
-  const cookie = request.headers.get("cookie") || "";
-  const m = cookie.match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
+  const m = (request.headers.get("cookie") || "").match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
   return m ? decodeURIComponent(m[1].trim()) : "";
 }
 
 export async function resolveAuthenticatedOperatorEmail(request, env) {
   const allowed = parseAllowedEmails(env);
-  if (allowed.length === 0) {
-    return { ok: false, email: "", reason: "allowed_emails_unconfigured", authMethod: null };
-  }
+  if (allowed.length === 0) return { ok: false, email: "", reason: "allowed_emails_unconfigured", authMethod: null };
 
-  // 1. Cryptographically verified Cloudflare Access JWT (NEVER trust raw Cf-Access-Authenticated-User-Email header)
   const accessJwt = extractAccessJwt(request);
   if (accessJwt) {
     try {
@@ -165,9 +131,7 @@ export async function resolveAuthenticatedOperatorEmail(request, env) {
         teamDomain: env?.CF_ACCESS_TEAM_DOMAIN,
         expectedAud: env?.CF_ACCESS_AUD,
       });
-      if (!verified.ok) {
-        return { ok: false, email: "", reason: verified.reason, authMethod: null };
-      }
+      if (!verified.ok) return { ok: false, email: "", reason: verified.reason, authMethod: null };
       if (!allowed.some((a) => timingSafeEqualStr(a, verified.email))) {
         return { ok: false, email: verified.email, reason: "email_not_allowlisted", authMethod: null };
       }
@@ -177,7 +141,6 @@ export async function resolveAuthenticatedOperatorEmail(request, env) {
     }
   }
 
-  // 2. Explicit local dev bypass ONLY when env.ALLOW_DEV_OAUTH_BYPASS === "true"
   if (env?.ALLOW_DEV_OAUTH_BYPASS === "true") {
     const devEmail = (request.headers.get("x-dev-auth-email") || "").trim().toLowerCase();
     if (devEmail) {
@@ -194,11 +157,18 @@ export async function resolveAuthenticatedOperatorEmail(request, env) {
 function isAllowedLoopbackRedirect(rawUri) {
   try {
     const u = new URL(String(rawUri || ""));
-    if (u.protocol !== "http:" || u.hostname !== "127.0.0.1") return false;
     const port = Number(u.port);
-    if (!Number.isInteger(port) || port < 1024 || port > 65535) return false;
-    if (u.pathname !== "/callback" || u.hash || u.username || u.password) return false;
-    return true;
+    return (
+      u.protocol === "http:" &&
+      u.hostname === "127.0.0.1" &&
+      Number.isInteger(port) &&
+      port >= 1024 &&
+      port <= 65535 &&
+      u.pathname === "/callback" &&
+      !u.hash &&
+      !u.username &&
+      !u.password
+    );
   } catch {
     return false;
   }
@@ -216,14 +186,20 @@ function escapeHtml(str) {
 function oauthError(requestId, error, description, status = 400) {
   return Response.json(
     { error, error_description: description },
+    { status, headers: { "Cache-Control": "no-store", Pragma: "no-cache", "X-Request-Id": requestId } }
+  );
+}
+
+function tokenResponse(requestId, res, accessTtl) {
+  return Response.json(
     {
-      status,
-      headers: {
-        "Cache-Control": "no-store",
-        Pragma: "no-cache",
-        "X-Request-Id": requestId,
-      },
-    }
+      token_type: "Bearer",
+      access_token: res.access_token,
+      expires_in: accessTtl,
+      refresh_token: res.refresh_token,
+      machine_id: res.machine_id,
+    },
+    { headers: { "Cache-Control": "no-store", Pragma: "no-cache", "X-Request-Id": requestId } }
   );
 }
 
@@ -257,21 +233,19 @@ export async function handleOAuthAuthorize(request, env, stub, requestId) {
     );
   }
 
-  const url = new URL(request.url);
   if (request.method === "GET") {
-    const responseType = url.searchParams.get("response_type");
-    const clientId = sanitizeUntrustedText(url.searchParams.get("client_id") || "mcpfs-cli", 64);
-    const redirectUri = url.searchParams.get("redirect_uri") || "";
-    const state = sanitizeUntrustedText(url.searchParams.get("state") || "", 128);
-    const codeChallenge = url.searchParams.get("code_challenge") || "";
-    const codeChallengeMethod = url.searchParams.get("code_challenge_method") || "";
-    const machineName = sanitizeUntrustedText(url.searchParams.get("machine_name") || "unnamed-machine", 64);
+    const q = new URL(request.url).searchParams;
+    const clientId = sanitizeUntrustedText(q.get("client_id") || "mcpfs-cli", 64);
+    const redirectUri = q.get("redirect_uri") || "";
+    const state = sanitizeUntrustedText(q.get("state") || "", 128);
+    const codeChallenge = q.get("code_challenge") || "";
+    const machineName = sanitizeUntrustedText(q.get("machine_name") || "unnamed-machine", 64);
 
-    if (responseType !== "code") return oauthError(requestId, "unsupported_response_type", "response_type must be code");
+    if (q.get("response_type") !== "code") return oauthError(requestId, "unsupported_response_type", "response_type must be code");
     if (!isAllowedLoopbackRedirect(redirectUri)) {
       return oauthError(requestId, "invalid_request", "redirect_uri must be http://127.0.0.1:<port>/callback");
     }
-    if (codeChallengeMethod !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
+    if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
       return oauthError(requestId, "invalid_request", "PKCE S256 code_challenge is required");
     }
 
@@ -310,26 +284,12 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
   }
 
   if (request.method === "POST") {
-    let rawBody;
-    try {
-      rawBody = await readBoundedBodyText(request, MAX_OAUTH_BODY_BYTES);
-    } catch (e) {
-      return oauthError(requestId, "invalid_request", "Payload too large", e?.status || 413);
-    }
-    const ct = (request.headers.get("content-type") || "").toLowerCase();
-    let fields;
-    if (ct.includes("application/json")) {
-      try { fields = JSON.parse(rawBody); } catch { return oauthError(requestId, "invalid_request", "Invalid JSON"); }
-    } else {
-      fields = Object.fromEntries(new URLSearchParams(rawBody).entries());
-    }
-
-    const csrfToken = String(fields.csrf_token || "");
-    const redirectUri = String(fields.redirect_uri || "");
-    const state = sanitizeUntrustedText(fields.state || "", 128);
-    const clientId = sanitizeUntrustedText(fields.client_id || "mcpfs-cli", 64);
-    const codeChallenge = String(fields.code_challenge || "");
-    const machineName = sanitizeUntrustedText(fields.machine_name || "unnamed-machine", 64);
+    const parsed = await readFormOrJsonBody(request, MAX_OAUTH_BODY_BYTES);
+    if (!parsed.ok) return oauthError(requestId, "invalid_request", parsed.error, parsed.status);
+    const f = parsed.data;
+    const redirectUri = String(f.redirect_uri || "");
+    const codeChallenge = String(f.code_challenge || "");
+    const state = sanitizeUntrustedText(f.state || "", 128);
 
     if (!isAllowedLoopbackRedirect(redirectUri)) {
       return oauthError(requestId, "invalid_request", "redirect_uri must be http://127.0.0.1:<port>/callback");
@@ -340,28 +300,19 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
 
     const issued = await stub.issueAuthCode({
       email: auth.email,
-      csrfToken,
-      clientId,
+      csrfToken: String(f.csrf_token || ""),
+      clientId: sanitizeUntrustedText(f.client_id || "mcpfs-cli", 64),
       redirectUri,
       codeChallenge,
-      machineName,
+      machineName: sanitizeUntrustedText(f.machine_name || "unnamed-machine", 64),
     });
-    if (!issued.ok) {
-      return oauthError(requestId, "invalid_request", issued.error || "Invalid CSRF token", 403);
-    }
+    if (!issued.ok) return oauthError(requestId, "invalid_request", issued.error || "Invalid CSRF token", 403);
 
     const cb = new URL(redirectUri);
     cb.searchParams.set("code", issued.code);
     if (state) cb.searchParams.set("state", state);
 
-    return new Response(null, {
-      status: 302,
-      headers: {
-        Location: cb.href,
-        "Cache-Control": "no-store",
-        "X-Request-Id": requestId,
-      },
-    });
+    return new Response(null, { status: 302, headers: { Location: cb.href, "Cache-Control": "no-store", "X-Request-Id": requestId } });
   }
 
   return oauthError(requestId, "invalid_request", "Method not allowed", 405);
@@ -369,21 +320,10 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
 
 export async function handleOAuthToken(request, env, stub, requestId) {
   if (request.method !== "POST") return oauthError(requestId, "invalid_request", "POST required", 405);
-  let rawBody;
-  try {
-    rawBody = await readBoundedBodyText(request, MAX_OAUTH_BODY_BYTES);
-  } catch (e) {
-    return oauthError(requestId, "invalid_request", "Payload too large", e?.status || 413);
-  }
+  const parsed = await readFormOrJsonBody(request, MAX_OAUTH_BODY_BYTES);
+  if (!parsed.ok) return oauthError(requestId, "invalid_request", parsed.error, parsed.status);
 
-  const ct = (request.headers.get("content-type") || "").toLowerCase();
-  let params;
-  if (ct.includes("application/json")) {
-    try { params = JSON.parse(rawBody); } catch { return oauthError(requestId, "invalid_request", "Invalid JSON"); }
-  } else {
-    params = Object.fromEntries(new URLSearchParams(rawBody).entries());
-  }
-
+  const params = parsed.data;
   const grantType = String(params.grant_type || "");
   const accessTtl = Math.max(60, Math.min(3600, Number(env?.ACCESS_TOKEN_TTL_SECS) || 900));
   const refreshTtl = Math.max(3600, Math.min(7776000, Number(env?.REFRESH_TOKEN_TTL_SECS) || 2592000));
@@ -395,48 +335,21 @@ export async function handleOAuthToken(request, env, stub, requestId) {
     if (!code || !redirectUri || !/^[A-Za-z0-9._~-]{43,128}$/.test(codeVerifier)) {
       return oauthError(requestId, "invalid_request", "code, redirect_uri, and valid PKCE code_verifier are required");
     }
-    const computedChallenge = await sha256Base64Url(codeVerifier);
     const res = await stub.exchangeAuthCode({
       code,
       redirectUri,
-      computedChallenge,
+      computedChallenge: await sha256Base64Url(codeVerifier),
       accessTtlSecs: accessTtl,
       refreshTtlSecs: refreshTtl,
     });
-    if (!res.ok) return oauthError(requestId, "invalid_grant", res.error || "Invalid authorization code", 400);
-    return Response.json(
-      {
-        token_type: "Bearer",
-        access_token: res.access_token,
-        expires_in: accessTtl,
-        refresh_token: res.refresh_token,
-        machine_id: res.machine_id,
-      },
-      { headers: { "Cache-Control": "no-store", Pragma: "no-cache", "X-Request-Id": requestId } }
-    );
+    return res.ok ? tokenResponse(requestId, res, accessTtl) : oauthError(requestId, "invalid_grant", res.error || "Invalid authorization code");
   }
 
   if (grantType === "refresh_token") {
     const refreshToken = String(params.refresh_token || "");
     if (!refreshToken) return oauthError(requestId, "invalid_request", "refresh_token is required");
-    const res = await stub.rotateRefreshToken({
-      refreshToken,
-      accessTtlSecs: accessTtl,
-      refreshTtlSecs: refreshTtl,
-    });
-    if (!res.ok) {
-      return oauthError(requestId, "invalid_grant", res.error || "Refresh token invalid or revoked", 400);
-    }
-    return Response.json(
-      {
-        token_type: "Bearer",
-        access_token: res.access_token,
-        expires_in: accessTtl,
-        refresh_token: res.refresh_token,
-        machine_id: res.machine_id,
-      },
-      { headers: { "Cache-Control": "no-store", Pragma: "no-cache", "X-Request-Id": requestId } }
-    );
+    const res = await stub.rotateRefreshToken({ refreshToken, accessTtlSecs: accessTtl, refreshTtlSecs: refreshTtl });
+    return res.ok ? tokenResponse(requestId, res, accessTtl) : oauthError(requestId, "invalid_grant", res.error || "Refresh token invalid or revoked");
   }
 
   return oauthError(requestId, "unsupported_grant_type", `Unsupported grant_type: ${grantType}`);
@@ -444,22 +357,9 @@ export async function handleOAuthToken(request, env, stub, requestId) {
 
 export async function handleOAuthRevoke(request, stub, requestId) {
   if (request.method !== "POST") return oauthError(requestId, "invalid_request", "POST required", 405);
-  let rawBody;
-  try {
-    rawBody = await readBoundedBodyText(request, MAX_OAUTH_BODY_BYTES);
-  } catch (e) {
-    return oauthError(requestId, "invalid_request", "Payload too large", e?.status || 413);
-  }
-  const ct = (request.headers.get("content-type") || "").toLowerCase();
-  let params;
-  if (ct.includes("application/json")) {
-    try { params = JSON.parse(rawBody); } catch { return oauthError(requestId, "invalid_request", "Invalid JSON"); }
-  } else {
-    params = Object.fromEntries(new URLSearchParams(rawBody).entries());
-  }
-  const token = String(params.token || "");
-  if (token) {
-    await stub.revokeToken(token);
-  }
+  const parsed = await readFormOrJsonBody(request, MAX_OAUTH_BODY_BYTES);
+  if (!parsed.ok) return oauthError(requestId, "invalid_request", parsed.error, parsed.status);
+  const token = String(parsed.data.token || "");
+  if (token) await stub.revokeToken(token);
   return Response.json({ ok: true }, { headers: { "Cache-Control": "no-store", "X-Request-Id": requestId } });
 }

@@ -4,150 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>mcpfs Central Gateway — Live MCP Observability</title>
-  <style>
-    :root {
-      --bg: #090b10;
-      --surface: #111520;
-      --surface-2: #171c2b;
-      --border: #252c40;
-      --text: #edf2ff;
-      --muted: #8b95b0;
-      --accent: #6366f1;
-      --accent-2: #22d3ee;
-      --good: #10b981;
-      --warn: #f59e0b;
-      --bad: #ef4444;
-      --radius: 12px;
-      --font: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", sans-serif;
-      --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    }
-    * { box-sizing: border-box; }
-    body {
-      margin: 0;
-      background: radial-gradient(circle at top right, #131a30 0%, var(--bg) 55%);
-      color: var(--text);
-      font-family: var(--font);
-      line-height: 1.45;
-      min-height: 100vh;
-    }
-    .wrap { max-width: 1320px; margin: 0 auto; padding: 24px 20px 64px; }
-    header {
-      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center;
-      gap: 16px; padding-bottom: 18px; border-bottom: 1px solid var(--border); margin-bottom: 22px;
-    }
-    .brand h1 { margin: 0; font-size: 21px; font-weight: 700; letter-spacing: -0.02em; }
-    .brand p { margin: 4px 0 0; color: var(--muted); font-size: 13px; }
-    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-    .live-pill {
-      display: inline-flex; align-items: center; gap: 8px;
-      padding: 6px 12px; border-radius: 999px; font-size: 12px; font-weight: 600;
-      background: rgba(16, 185, 129, 0.12); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.3);
-    }
-    .live-pill.warn {
-      background: rgba(245, 158, 11, 0.12); color: #fbbf24; border-color: rgba(245, 158, 11, 0.35);
-    }
-    .live-pill.bad {
-      background: rgba(239, 68, 68, 0.12); color: #f87171; border-color: rgba(239, 68, 68, 0.35);
-    }
-    .live-dot {
-      width: 8px; height: 8px; border-radius: 50%; background: currentColor;
-      animation: pulse 1.8s infinite;
-    }
-    @keyframes pulse {
-      0% { opacity: 1; }
-      50% { opacity: 0.4; }
-      100% { opacity: 1; }
-    }
-    .tabs {
-      display: inline-flex; background: var(--surface); border: 1px solid var(--border);
-      border-radius: 10px; padding: 4px; gap: 4px; flex-wrap: wrap;
-    }
-    .tab-btn {
-      background: transparent; border: none; color: var(--muted); cursor: pointer;
-      padding: 7px 14px; border-radius: 7px; font-size: 13px; font-weight: 600;
-    }
-    .tab-btn.active { background: var(--accent); color: #fff; }
-    .controls { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 16px; }
-    input, select, button.btn {
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
-      border-radius: 8px; padding: 7px 11px; font-size: 13px; font-family: inherit;
-    }
-    button.btn { cursor: pointer; font-weight: 600; }
-    button.btn:hover { border-color: var(--accent); }
-    button.btn-danger {
-      background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.4); color: #f87171;
-    }
-    button.btn-danger:hover { background: rgba(239, 68, 68, 0.24); }
-    button.btn-danger:disabled { opacity: 0.45; cursor: not-allowed; }
-    .kpi-grid {
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-      gap: 14px; margin-bottom: 20px;
-    }
-    .kpi-card {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 16px 18px;
-    }
-    .kpi-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
-    .kpi-val { font-size: 28px; font-weight: 700; margin: 6px 0 4px; letter-spacing: -0.02em; }
-    .kpi-val.good { color: #34d399; }
-    .kpi-val.warn { color: #fbbf24; }
-    .kpi-val.bad { color: #f87171; }
-    .kpi-sub { font-size: 12px; color: var(--muted); }
-    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 18px; }
-    .section {
-      background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
-      padding: 18px 20px; margin-bottom: 18px;
-    }
-    .sec-head {
-      display: flex; justify-content: space-between; align-items: baseline;
-      gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
-    }
-    .sec-head h2 { margin: 0; font-size: 15px; font-weight: 650; }
-    .sec-desc { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
-    .badge {
-      font-family: var(--mono); font-size: 11px; padding: 3px 8px; border-radius: 6px;
-      background: var(--surface-2); border: 1px solid var(--border); color: var(--accent-2);
-    }
-    .pill {
-      display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700;
-      text-transform: uppercase; letter-spacing: 0.04em;
-    }
-    .pill.local, .pill.ok, .pill.active { background: rgba(16,185,129,0.15); color: #34d399; border: 1px solid rgba(16,185,129,0.3); }
-    .pill.remote, .pill.bundled { background: rgba(99,102,241,0.15); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.3); }
-    .pill.error, .pill.revoked { background: rgba(239,68,68,0.15); color: #f87171; border: 1px solid rgba(239,68,68,0.3); }
-    .pill.http { background: rgba(34,211,238,0.13); color: #67e8f9; border: 1px solid rgba(34,211,238,0.3); }
-    .hist { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; align-items: end; height: 150px; padding-top: 12px; }
-    .hist-col { display: flex; flex-direction: column; align-items: center; gap: 6px; height: 100%; justify-content: flex-end; }
-    .hist-bar-wrap { width: 100%; max-width: 68px; flex: 1; display: flex; align-items: flex-end; background: var(--surface-2); border-radius: 8px; overflow: hidden; border: 1px solid var(--border); }
-    .hist-bar { width: 100%; background: linear-gradient(180deg, var(--accent-2), var(--accent)); transition: height 0.25s ease; }
-    .hist-count { font-family: var(--mono); font-size: 12px; font-weight: 600; }
-    .hist-label { font-family: var(--mono); font-size: 11px; color: var(--muted); }
-    .table-wrap { overflow-x: auto; }
-    table { width: 100%; border-collapse: collapse; font-size: 13px; }
-    th {
-      text-align: left; color: var(--muted); font-weight: 600; font-size: 11px;
-      text-transform: uppercase; letter-spacing: 0.05em; padding: 9px 10px;
-      border-bottom: 1px solid var(--border); white-space: nowrap;
-    }
-    td { padding: 9px 10px; border-bottom: 1px solid rgba(37,44,64,0.6); vertical-align: middle; }
-    tr:last-child td { border-bottom: none; }
-    .mono { font-family: var(--mono); font-size: 12px; }
-    .muted { color: var(--muted); }
-    .banner {
-      background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35);
-      color: #fde68a; border-radius: 10px; padding: 12px 16px; margin-bottom: 18px;
-      display: none; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
-    }
-    .banner.show { display: flex; }
-    .panel { display: none; }
-    .panel.active { display: block; }
-    .empty { color: var(--muted); text-align: center; padding: 26px 12px; font-size: 13px; }
-    footer {
-      margin-top: 28px; padding-top: 14px; border-top: 1px solid var(--border);
-      display: flex; justify-content: space-between; flex-wrap: wrap; gap: 10px;
-      color: var(--muted); font-size: 12px;
-    }
-  </style>
+  <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
   <div class="wrap">
@@ -165,20 +22,20 @@
 
     <div class="banner" id="auth-banner">
       <div id="auth-banner-msg">Sign in through Cloudflare Access (or paste an ephemeral Bearer token for local dev) to view live stats and activity.</div>
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div class="row-gap">
         <input type="password" id="dev-token-input" placeholder="Optional dev Bearer token (in-memory only)" style="width:280px;" />
         <button class="btn" id="dev-token-apply">Connect</button>
       </div>
     </div>
 
-    <div class="controls" style="justify-content:space-between;">
+    <div class="controls controls-bar">
       <nav class="tabs" id="nav-tabs" aria-label="Dashboard views">
         <button class="tab-btn active" data-tab="overview">Overview &amp; Stats</button>
         <button class="tab-btn" data-tab="activity">Live Activity</button>
         <button class="tab-btn" data-tab="catalog">Tool Catalog</button>
         <button class="tab-btn" data-tab="machines">Machines</button>
       </nav>
-      <div style="display:flex;gap:8px;align-items:center;">
+      <div class="row-gap">
         <label class="muted" for="window-select" style="font-size:12px;">Window:</label>
         <select id="window-select">
           <option value="1">Last 1h</option>
@@ -190,7 +47,6 @@
       </div>
     </div>
 
-    <!-- OVERVIEW & STATS -->
     <section class="panel active" id="panel-overview">
       <div class="kpi-grid">
         <div class="kpi-card">
@@ -263,7 +119,6 @@
       </div>
     </section>
 
-    <!-- LIVE ACTIVITY -->
     <section class="panel" id="panel-activity">
       <div class="section">
         <div class="sec-head">
@@ -287,16 +142,8 @@
           <table>
             <thead>
               <tr>
-                <th>Time</th>
-                <th>ID</th>
-                <th>Machine</th>
-                <th>Worker</th>
-                <th>Repo</th>
-                <th>App / Tool</th>
-                <th>Source</th>
-                <th>Status</th>
-                <th>Duration</th>
-                <th>Request ID</th>
+                <th>Time</th><th>ID</th><th>Machine</th><th>Worker</th><th>Repo</th>
+                <th>App / Tool</th><th>Source</th><th>Status</th><th>Duration</th><th>Request ID</th>
               </tr>
             </thead>
             <tbody id="activity-body"></tbody>
@@ -305,7 +152,6 @@
       </div>
     </section>
 
-    <!-- TOOL CATALOG -->
     <section class="panel" id="panel-catalog">
       <div class="section">
         <div class="sec-head">
@@ -317,9 +163,7 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>App</th><th>Tools</th><th>Last Updated</th></tr>
-            </thead>
+            <thead><tr><th>App</th><th>Tools</th><th>Last Updated</th></tr></thead>
             <tbody id="apps-body"></tbody>
           </table>
         </div>
@@ -339,16 +183,13 @@
         </div>
         <div class="table-wrap">
           <table>
-            <thead>
-              <tr><th>Full Name</th><th>Mode</th><th>Description</th></tr>
-            </thead>
+            <thead><tr><th>Full Name</th><th>Mode</th><th>Description</th></tr></thead>
             <tbody id="tools-body"></tbody>
           </table>
         </div>
       </div>
     </section>
 
-    <!-- MACHINES -->
     <section class="panel" id="panel-machines">
       <div class="section">
         <div class="sec-head">
@@ -361,14 +202,7 @@
         <div class="table-wrap">
           <table>
             <thead>
-              <tr>
-                <th>Machine Name</th>
-                <th>Machine ID</th>
-                <th>Operator Email</th>
-                <th>Status</th>
-                <th>Last Seen</th>
-                <th>Action</th>
-              </tr>
+              <tr><th>Machine Name</th><th>Machine ID</th><th>Operator Email</th><th>Status</th><th>Last Seen</th><th>Action</th></tr>
             </thead>
             <tbody id="machines-body"></tbody>
           </table>
@@ -381,446 +215,6 @@
       <span>Cloudflare Workers · SQLite DO · Dynamic Workers · Hibernatable WebSockets</span>
     </footer>
   </div>
-
-  <script>
-    (function () {
-      const state = {
-        tab: "overview",
-        windowHours: 24,
-        devToken: "",
-        ws: null,
-        wsPingTimer: null,
-        reconnectDelay: 1000,
-        activityRows: [],
-        filters: { machine: "", app: "", status: "" },
-      };
-
-      function el(tag, attrs, children) {
-        const node = document.createElement(tag);
-        if (attrs) {
-          for (const [k, v] of Object.entries(attrs)) {
-            if (k === "class") node.className = v;
-            else if (k === "text") node.textContent = String(v ?? "");
-            else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2), v);
-            else if (v !== undefined && v !== null) node.setAttribute(k, String(v));
-          }
-        }
-        if (Array.isArray(children)) {
-          for (const c of children) {
-            if (c === null || c === undefined) continue;
-            node.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
-          }
-        }
-        return node;
-      }
-
-      function clearNode(node) {
-        while (node.firstChild) node.removeChild(node.firstChild);
-      }
-
-      function fmtTime(ts) {
-        if (!ts) return "—";
-        try { return new Date(Number(ts)).toLocaleTimeString(); } catch { return "—"; }
-      }
-
-      function fmtDateTime(ts) {
-        if (!ts) return "—";
-        try { return new Date(Number(ts)).toLocaleString(); } catch { return "—"; }
-      }
-
-      function authHeaders() {
-        const h = { Accept: "application/json" };
-        if (state.devToken) h.Authorization = "Bearer " + state.devToken;
-        return h;
-      }
-
-      function setLiveStatus(kind, label) {
-        const pill = document.getElementById("live-pill");
-        pill.className = "live-pill" + (kind === "ok" ? "" : " " + kind);
-        document.getElementById("live-text").textContent = label;
-      }
-
-      function showAuthBanner(show, msg) {
-        const b = document.getElementById("auth-banner");
-        b.classList.toggle("show", Boolean(show));
-        if (msg) document.getElementById("auth-banner-msg").textContent = msg;
-      }
-
-      async function apiFetch(path, opts) {
-        const res = await fetch(path, Object.assign({ headers: authHeaders() }, opts || {}));
-        if (res.status === 401 || res.status === 403) {
-          showAuthBanner(true);
-          setLiveStatus("bad", "AUTH REQUIRED");
-          throw new Error("HTTP " + res.status);
-        }
-        showAuthBanner(false);
-        if (!res.ok) throw new Error("HTTP " + res.status);
-        return await res.json();
-      }
-
-      async function loadHealth() {
-        try {
-          const h = await fetch("/health").then((r) => r.json());
-          document.getElementById("health-version").textContent = "v" + (h.version || "0.1.0");
-          document.getElementById("footer-health").textContent =
-            (h.name || "mcpfs") + " · v" + (h.version || "0.1.0") + " (" + (h.commit || "dev") + ")";
-        } catch {
-          document.getElementById("footer-health").textContent = "Health probe unavailable";
-        }
-      }
-
-      function renderStats(stats) {
-        const total = Number(stats.total_calls) || 0;
-        const local = Number(stats.local_calls) || 0;
-        const remote = Number(stats.remote_calls) || 0;
-        const errs = Number(stats.total_errors) || 0;
-        const errPct = ((Number(stats.error_rate) || 0) * 100).toFixed(2) + "%";
-
-        document.getElementById("kpi-total").textContent = total.toLocaleString();
-        document.getElementById("kpi-split").textContent = local.toLocaleString() + " local · " + remote.toLocaleString() + " remote";
-        document.getElementById("kpi-local-pct").textContent = (Number(stats.local_first_pct) || 0).toFixed(1) + "%";
-        const errEl = document.getElementById("kpi-err-rate");
-        errEl.textContent = errPct;
-        errEl.className = "kpi-val " + (errs === 0 ? "good" : Number(stats.error_rate) > 0.05 ? "bad" : "warn");
-        document.getElementById("kpi-err-count").textContent = errs.toLocaleString() + " errors in " + stats.window_hours + "h window";
-        document.getElementById("kpi-latency").textContent = (Number(stats.avg_duration_ms) || 0) + " ms";
-        document.getElementById("kpi-percentiles").textContent =
-          "p50 <=" + (stats.p50_bucket_ms || 0) + "ms · p95 <=" + (stats.p95_bucket_ms || 0) + "ms";
-
-        // 5-bucket histogram
-        const b = stats.buckets || { le10: 0, le50: 0, le200: 0, le1000: 0, gt1000: 0 };
-        const defs = [
-          ["<=10ms", Number(b.le10) || 0],
-          ["<=50ms", Number(b.le50) || 0],
-          ["<=200ms", Number(b.le200) || 0],
-          ["<=1000ms", Number(b.le1000) || 0],
-          [">1000ms", Number(b.gt1000) || 0],
-        ];
-        const maxBucket = Math.max(1, ...defs.map((d) => d[1]));
-        document.getElementById("hist-total").textContent = total.toLocaleString() + " calls";
-        const histEl = document.getElementById("latency-hist");
-        clearNode(histEl);
-        for (const [label, count] of defs) {
-          const pct = count === 0 ? 0 : Math.max(6, Math.round((count / maxBucket) * 100));
-          const bar = el("div", { class: "hist-bar" });
-          bar.style.height = pct + "%";
-          histEl.appendChild(
-            el("div", { class: "hist-col" }, [
-              el("div", { class: "hist-count", text: count.toLocaleString() }),
-              el("div", { class: "hist-bar-wrap" }, [bar]),
-              el("div", { class: "hist-label", text: label }),
-            ])
-          );
-        }
-
-        // By App
-        const appBody = document.getElementById("by-app-body");
-        clearNode(appBody);
-        const byApp = stats.by_app || [];
-        if (byApp.length === 0) {
-          appBody.appendChild(el("tr", {}, [el("td", { colspan: 5, class: "empty", text: "No calls recorded yet in this window." })]));
-        } else {
-          for (const row of byApp) {
-            const avg = row.calls ? Math.round((Number(row.duration_sum) || 0) / Number(row.calls)) : 0;
-            appBody.appendChild(
-              el("tr", {}, [
-                el("td", { class: "mono", text: row.app }),
-                el("td", {}, [el("span", { class: "pill " + (row.source === "local" ? "local" : "remote"), text: row.source })]),
-                el("td", { class: "mono", text: Number(row.calls).toLocaleString() }),
-                el("td", { class: "mono", text: Number(row.errors).toLocaleString() }),
-                el("td", { class: "mono", text: avg + " ms" }),
-              ])
-            );
-          }
-        }
-
-        // Top Tools
-        const topBody = document.getElementById("top-tools-body");
-        clearNode(topBody);
-        const topTools = stats.top_tools || [];
-        if (topTools.length === 0) {
-          topBody.appendChild(el("tr", {}, [el("td", { colspan: 5, class: "empty", text: "No tool invocations recorded yet." })]));
-        } else {
-          for (const row of topTools) {
-            const avg = row.calls ? Math.round((Number(row.duration_sum) || 0) / Number(row.calls)) : 0;
-            topBody.appendChild(
-              el("tr", {}, [
-                el("td", { class: "mono", text: row.app + "." + row.tool }),
-                el("td", {}, [el("span", { class: "pill " + (row.source === "local" ? "local" : "remote"), text: row.source })]),
-                el("td", { class: "mono", text: Number(row.calls).toLocaleString() }),
-                el("td", { class: "mono", text: Number(row.errors).toLocaleString() }),
-                el("td", { class: "mono", text: avg + " ms" }),
-              ])
-            );
-          }
-        }
-      }
-
-      function renderActivity() {
-        const body = document.getElementById("activity-body");
-        clearNode(body);
-        document.getElementById("activity-count").textContent = state.activityRows.length + " shown";
-        if (state.activityRows.length === 0) {
-          body.appendChild(el("tr", {}, [el("td", { colspan: 10, class: "empty", text: "Waiting for live MCP calls..." })]));
-          return;
-        }
-        for (const r of state.activityRows.slice(0, 150)) {
-          const statusCell = el("td", {}, [
-            el("span", { class: "pill " + (r.status === "error" ? "error" : "ok"), text: r.status === "error" ? (r.error_class || "error") : "ok" }),
-          ]);
-          body.appendChild(
-            el("tr", {}, [
-              el("td", { class: "mono muted", text: fmtTime(r.ts) }),
-              el("td", { class: "mono", text: r.id }),
-              el("td", { class: "mono", text: r.machine_id }),
-              el("td", { class: "mono muted", text: r.worker_id }),
-              el("td", { class: "mono", text: r.repo }),
-              el("td", { class: "mono", text: r.app + "." + r.tool }),
-              el("td", {}, [el("span", { class: "pill " + (r.source === "local" ? "local" : "remote"), text: r.source })]),
-              statusCell,
-              el("td", { class: "mono", text: (Number(r.duration_ms) || 0) + " ms" }),
-              el("td", { class: "mono muted", text: String(r.request_id || "").slice(0, 24) }),
-            ])
-          );
-        }
-      }
-
-      function renderAppsAndTools(appsData, toolsData) {
-        if (appsData?.catalog_version) {
-          document.getElementById("catalog-version").textContent = "catalog v" + appsData.catalog_version;
-        }
-        const apps = appsData?.apps || [];
-        document.getElementById("apps-count").textContent = apps.length + " apps";
-        const appsBody = document.getElementById("apps-body");
-        clearNode(appsBody);
-        if (apps.length === 0) {
-          appsBody.appendChild(el("tr", {}, [el("td", { colspan: 3, class: "empty", text: "No child apps synced yet. Run `mcpfs-cli.js sync-app`." })]));
-        } else {
-          for (const a of apps) {
-            appsBody.appendChild(
-              el("tr", {}, [
-                el("td", { class: "mono", text: a.app }),
-                el("td", { class: "mono", text: a.tool_count }),
-                el("td", { class: "mono muted", text: fmtDateTime(a.updated_at) }),
-              ])
-            );
-          }
-        }
-
-        const tools = toolsData?.tools || [];
-        document.getElementById("tools-count").textContent = tools.length + " tools";
-        const toolsBody = document.getElementById("tools-body");
-        clearNode(toolsBody);
-        if (tools.length === 0) {
-          toolsBody.appendChild(el("tr", {}, [el("td", { colspan: 3, class: "empty", text: "No matching tools found." })]));
-        } else {
-          for (const t of tools) {
-            toolsBody.appendChild(
-              el("tr", {}, [
-                el("td", { class: "mono", text: t.full_name }),
-                el("td", {}, [el("span", { class: "pill " + (t.mode === "bundled-ts" ? "bundled" : "http"), text: t.mode })]),
-                el("td", { text: t.description || "—" }),
-              ])
-            );
-          }
-        }
-      }
-
-      function renderMachines(machines) {
-        const list = machines || [];
-        document.getElementById("machines-count").textContent = list.length + " machines";
-        const body = document.getElementById("machines-body");
-        clearNode(body);
-        if (list.length === 0) {
-          body.appendChild(el("tr", {}, [el("td", { colspan: 6, class: "empty", text: "No machines authorized yet. Run `mcpfs-cli.js login`." })]));
-          return;
-        }
-        for (const m of list) {
-          const isRevoked = Boolean(m.revoked);
-          const btn = el("button", {
-            class: "btn btn-danger",
-            text: isRevoked ? "Revoked" : "Revoke",
-            disabled: isRevoked ? "disabled" : null,
-            onclick: async () => {
-              if (isRevoked) return;
-              if (!window.confirm("Revoke machine " + m.machine_name + " (" + m.machine_id + ") immediately?")) return;
-              try {
-                await apiFetch("/api/machines/" + encodeURIComponent(m.machine_id) + "/revoke", {
-                  method: "POST",
-                  headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
-                  body: "{}",
-                });
-                await refreshAll();
-              } catch (err) {
-                window.alert("Failed to revoke machine: " + err.message);
-              }
-            },
-          });
-          body.appendChild(
-            el("tr", {}, [
-              el("td", { text: m.machine_name }),
-              el("td", { class: "mono", text: m.machine_id }),
-              el("td", { class: "mono muted", text: m.email }),
-              el("td", {}, [el("span", { class: "pill " + (isRevoked ? "revoked" : "active"), text: isRevoked ? "revoked" : "active" })]),
-              el("td", { class: "mono muted", text: fmtDateTime(m.last_used_at) }),
-              el("td", {}, [btn]),
-            ])
-          );
-        }
-      }
-
-      async function loadStats() {
-        const data = await apiFetch("/api/stats?window_hours=" + encodeURIComponent(state.windowHours));
-        renderStats(data);
-      }
-
-      async function loadActivity() {
-        const qs = new URLSearchParams({ limit: "100" });
-        if (state.filters.machine) qs.set("machine", state.filters.machine);
-        if (state.filters.app) qs.set("app", state.filters.app);
-        if (state.filters.status) qs.set("status", state.filters.status);
-        const data = await apiFetch("/api/activity?" + qs.toString());
-        state.activityRows = Array.isArray(data.calls) ? data.calls : [];
-        renderActivity();
-      }
-
-      async function loadCatalog() {
-        const q = document.getElementById("catalog-search").value.trim();
-        const [appsData, toolsData] = await Promise.all([
-          apiFetch("/api/apps"),
-          apiFetch("/api/tools?limit=100&q=" + encodeURIComponent(q)),
-        ]);
-        renderAppsAndTools(appsData, toolsData);
-      }
-
-      async function loadMachines() {
-        const data = await apiFetch("/api/machines");
-        renderMachines(data.machines || []);
-      }
-
-      async function refreshAll() {
-        try {
-          await Promise.all([loadStats(), loadActivity(), loadCatalog(), loadMachines()]);
-        } catch {}
-      }
-
-      function connectWebSocket() {
-        if (state.ws) {
-          try { state.ws.close(); } catch {}
-          state.ws = null;
-        }
-        if (state.wsPingTimer) {
-          clearInterval(state.wsPingTimer);
-          state.wsPingTimer = null;
-        }
-
-        const proto = location.protocol === "https:" ? "wss:" : "ws:";
-        const qs = new URLSearchParams();
-        if (state.filters.machine) qs.set("machine", state.filters.machine);
-        if (state.filters.app) qs.set("app", state.filters.app);
-        if (state.filters.status === "error") qs.set("status", "error");
-        const wsUrl = proto + "//" + location.host + "/api/events" + (qs.toString() ? "?" + qs.toString() : "");
-
-        try {
-          const ws = new WebSocket(wsUrl);
-          state.ws = ws;
-          ws.addEventListener("open", () => {
-            state.reconnectDelay = 1000;
-            setLiveStatus("ok", "LIVE");
-            state.wsPingTimer = setInterval(() => {
-              if (ws.readyState === WebSocket.OPEN) ws.send("ping");
-            }, 25000);
-          });
-          ws.addEventListener("message", (ev) => {
-            if (ev.data === "pong") return;
-            try {
-              const msg = JSON.parse(ev.data);
-              if (msg.type === "hello" && msg.catalog_version) {
-                document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;
-              } else if (msg.type === "call.recorded" && msg.call) {
-                state.activityRows.unshift(msg.call);
-                if (state.activityRows.length > 200) state.activityRows.length = 200;
-                renderActivity();
-                loadStats().catch(() => {});
-              } else if (msg.type === "catalog.changed") {
-                if (msg.catalog_version) {
-                  document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;
-                }
-                loadCatalog().catch(() => {});
-              } else if (msg.type === "session.created" || msg.type === "session.revoked") {
-                loadMachines().catch(() => {});
-              }
-            } catch {}
-          });
-          ws.addEventListener("close", () => {
-            if (state.wsPingTimer) clearInterval(state.wsPingTimer);
-            setLiveStatus("warn", "POLLING");
-            setTimeout(connectWebSocket, Math.min(15000, state.reconnectDelay));
-            state.reconnectDelay = Math.min(15000, state.reconnectDelay * 2);
-          });
-        } catch {
-          setLiveStatus("warn", "POLLING");
-        }
-      }
-
-      function selectTab(tab, pushHistory) {
-        const valid = ["overview", "activity", "catalog", "machines"];
-        const next = valid.includes(tab) ? tab : "overview";
-        state.tab = next;
-        for (const btn of document.querySelectorAll(".tab-btn")) {
-          btn.classList.toggle("active", btn.dataset.tab === next);
-        }
-        for (const p of document.querySelectorAll(".panel")) {
-          p.classList.toggle("active", p.id === "panel-" + next);
-        }
-        if (pushHistory && window.history && window.history.pushState) {
-          const targetPath = next === "overview" ? "/" : "/" + next;
-          if (location.pathname !== targetPath) {
-            window.history.pushState({ tab: next }, "", targetPath);
-          }
-        }
-      }
-
-      function tabFromPathname(pathname) {
-        const seg = String(pathname || "/").replace(/^\/+/, "").split("/")[0];
-        if (seg === "activity" || seg === "catalog" || seg === "machines") return seg;
-        return "overview";
-      }
-
-      // Wire UI handlers
-      document.getElementById("nav-tabs").addEventListener("click", (e) => {
-        const btn = e.target.closest(".tab-btn");
-        if (btn) selectTab(btn.dataset.tab, true);
-      });
-      document.getElementById("window-select").addEventListener("change", (e) => {
-        state.windowHours = Number(e.target.value) || 24;
-        loadStats().catch(() => {});
-      });
-      document.getElementById("refresh-btn").addEventListener("click", () => refreshAll());
-      document.getElementById("apply-filters-btn").addEventListener("click", () => {
-        state.filters.machine = document.getElementById("filter-machine").value.trim();
-        state.filters.app = document.getElementById("filter-app").value.trim();
-        state.filters.status = document.getElementById("filter-status").value;
-        loadActivity().catch(() => {});
-        connectWebSocket();
-      });
-      document.getElementById("catalog-search-btn").addEventListener("click", () => loadCatalog().catch(() => {}));
-      document.getElementById("catalog-search").addEventListener("keydown", (e) => {
-        if (e.key === "Enter") loadCatalog().catch(() => {});
-      });
-      document.getElementById("dev-token-apply").addEventListener("click", () => {
-        state.devToken = document.getElementById("dev-token-input").value.trim();
-        document.getElementById("dev-token-input").value = "";
-        refreshAll();
-      });
-      window.addEventListener("popstate", () => selectTab(tabFromPathname(location.pathname), false));
-
-      // Boot
-      selectTab(tabFromPathname(location.pathname), false);
-      loadHealth();
-      refreshAll();
-      connectWebSocket();
-    })();
-  </script>
+  <script src="/app.js"></script>
 </body>
 </html>

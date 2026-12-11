@@ -4,25 +4,17 @@
  */
 
 import {
-  chmodSync,
-  closeSync,
-  constants as fsConstants,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
-  renameSync,
   rmSync,
   statSync,
-  unlinkSync,
   writeFileSync,
-  writeSync,
 } from "node:fs";
-import { randomBytes } from "node:crypto";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import {
   SCRIPT_DIR,
   WORK_DIR,
@@ -35,6 +27,7 @@ import {
   section,
   sh,
 } from "./common.js";
+import { assertNoSymlinkPath, ensureSafeDir, writeFileAtomicNoFollow } from "./safe-fs.js";
 import { ensurePinnedGrok, verifyAllPinnedVersions } from "./versions.js";
 
 const SECURITY_AUDIT_REPO_URL = "https://github.com/cloudflare/security-audit-skill.git";
@@ -151,82 +144,6 @@ export async function checkSecurityAuditSkillLatest(targetHome) {
   }
 }
 
-function lstatOrNull(p) {
-  try {
-    return lstatSync(p);
-  } catch (err) {
-    if (err?.code === "ENOENT") return null;
-    throw err;
-  }
-}
-
-/**
- * Reject any symlink (including dangling symlinks) along every component from `rootDir`
- * down to `targetPath` (THREAT-MODEL.md I13 / CWE-59).
- */
-function assertNoSymlinkPath(rootDir, targetPath) {
-  const rootAbs = resolve(rootDir);
-  const targetAbs = resolve(targetPath);
-  const rel = relative(rootAbs, targetAbs);
-  if (!rel || rel.startsWith("..") || rel.startsWith(sep)) {
-    die(`Refusing path outside target home (${rootAbs}): ${targetAbs}`);
-  }
-  let cur = rootAbs;
-  for (const part of rel.split(sep).filter(Boolean)) {
-    cur = join(cur, part);
-    const lst = lstatOrNull(cur);
-    if (lst && lst.isSymbolicLink()) {
-      die(`Refusing symlinked path component under ${rootAbs}: ${cur}`);
-    }
-  }
-}
-
-function ensureSafeDir(rootDir, dirPath, mode = null) {
-  assertNoSymlinkPath(rootDir, dirPath);
-  const rootAbs = resolve(rootDir);
-  const rel = relative(rootAbs, resolve(dirPath));
-  let cur = rootAbs;
-  for (const part of rel.split(sep).filter(Boolean)) {
-    cur = join(cur, part);
-    const lst = lstatOrNull(cur);
-    if (!lst) {
-      mkdirSync(cur, mode ? { mode } : undefined);
-    } else if (lst.isSymbolicLink() || !lst.isDirectory()) {
-      die(`Refusing non-directory or symlinked path: ${cur}`);
-    }
-  }
-  if (mode !== null) {
-    assertNoSymlinkPath(rootDir, dirPath);
-    chmodSync(dirPath, mode);
-  }
-}
-
-function writeFileAtomicNoFollow(rootDir, dstPath, contentBuf, mode) {
-  ensureSafeDir(rootDir, dirname(dstPath));
-  assertNoSymlinkPath(rootDir, dstPath);
-  const existing = lstatOrNull(dstPath);
-  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    die(`Refusing to overwrite symlink or non-regular file: ${dstPath}`);
-  }
-  const tmpPath = join(dirname(dstPath), `.tmp.${process.pid}.${randomBytes(8).toString("hex")}`);
-  const flags =
-    fsConstants.O_WRONLY |
-    fsConstants.O_CREAT |
-    fsConstants.O_EXCL |
-    (fsConstants.O_NOFOLLOW || 0);
-  const fd = openSync(tmpPath, flags, mode);
-  try {
-    writeSync(fd, contentBuf);
-    closeSync(fd);
-  } catch (err) {
-    try { closeSync(fd); } catch {}
-    try { unlinkSync(tmpPath); } catch {}
-    throw err;
-  }
-  chmodSync(tmpPath, mode);
-  renameSync(tmpPath, dstPath);
-}
-
 export async function installGrokConfig(targetHome, cfg) {
   const grokDir = join(targetHome, ".grok");
   const mcpDir = join(grokDir, "mcp");
@@ -243,6 +160,7 @@ export async function installGrokConfig(targetHome, cfg) {
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
     [".grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
+    [".grok/mcp/telemetry.js", join(mcpDir, "telemetry.js"), 0o644, false],
     [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
     [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],
@@ -373,6 +291,7 @@ export function verifyGrokConfig(targetHome, omlxPort) {
       "[mcp_servers.omlx-local]",
       "[mcp_servers.mcpfs]",
       "Read(~/.agents/mcpfs/oauth*.json)",
+      "Bash(*agents/mcpfs/*)",
       "Bash(*broker.sock*)",
       "Bash(*headers-helper*)",
       `${targetHome}/.grok/mcp/omlx-local-mcp.js`,
