@@ -23,7 +23,15 @@ import {
   handleOAuthToken,
   resolveAuthenticatedOperatorEmail,
 } from "./oauth.js";
-import { classifyError, getRequestId, logJson, readJsonBody, timingSafeEqualStr } from "./security.js";
+import {
+  CLIENT_TELEMETRY_SOURCES,
+  classifyError,
+  getRequestId,
+  logJson,
+  normalizeCallSource,
+  readJsonBody,
+  timingSafeEqualStr,
+} from "./security.js";
 
 export { McpfsAccount } from "./account-do.js";
 
@@ -122,7 +130,11 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
     if (!body.ok) return jsonResponse(requestId, { error: body.error }, body.status);
     const events = (Array.isArray(body.data?.events) ? body.data.events : [])
       .filter((ev) => ev && typeof ev === "object" && !Array.isArray(ev))
-      .map((ev) => ({ ...ev, machine_id: principal.machine_id, source: "local" }));
+      .map((ev) => {
+        const normalized = normalizeCallSource(ev.source, "local-stdio");
+        const safeSource = CLIENT_TELEMETRY_SOURCES.has(normalized) ? normalized : "local-stdio";
+        return { ...ev, machine_id: principal.machine_id, source: safeSource };
+      });
     return jsonResponse(requestId, await stub.recordCallsBatch(events));
   }
 
@@ -197,6 +209,7 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
       await stub.getActivity({
         machine: url.searchParams.get("machine") || "",
         app: url.searchParams.get("app") || "",
+        source: url.searchParams.get("source") || "",
         status: url.searchParams.get("status") || "",
         limit: Number(url.searchParams.get("limit")) || 100,
       })

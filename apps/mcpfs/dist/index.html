@@ -132,6 +132,13 @@
         <div class="controls">
           <input type="text" id="filter-machine" placeholder="Filter machine_id..." />
           <input type="text" id="filter-app" placeholder="Filter app slug..." />
+          <select id="filter-source">
+            <option value="">All sources</option>
+            <option value="remote-gateway">remote-gateway</option>
+            <option value="remote-direct">remote-direct</option>
+            <option value="local-stdio">local-stdio</option>
+            <option value="local-http">local-http</option>
+          </select>
           <select id="filter-status">
             <option value="">All statuses</option>
             <option value="ok">ok only</option>

@@ -155,7 +155,7 @@ export async function executeRegisteredTool({ env, stub, fullName, args, caller,
 
   if (!toolDef) {
     await stub.recordCallsBatch([
-      { ...caller, app: appGuess, tool: toolGuess, source: "remote", status: "error", error_class: "invalid_args", duration_ms: Math.round(performance.now() - t0) },
+      { ...caller, app: appGuess, tool: toolGuess, source: "remote-gateway", status: "error", error_class: "invalid_args", duration_ms: Math.round(performance.now() - t0) },
     ]);
     const err = new Error(`Unknown tool: ${fullName}`);
     err.errorClass = "invalid_args";
@@ -178,13 +178,13 @@ export async function executeRegisteredTool({ env, stub, fullName, args, caller,
         : await invokeRemoteHttpTool({ stub, toolDef, args, caller, redactionPatterns });
 
     await stub.recordCallsBatch([
-      { ...caller, app: toolDef.app, tool: toolDef.tool_name, source: "remote", status: "ok", error_class: null, duration_ms: Math.round(performance.now() - t0) },
+      { ...caller, app: toolDef.app, tool: toolDef.tool_name, source: "remote-gateway", status: "ok", error_class: null, duration_ms: Math.round(performance.now() - t0) },
     ]);
     return result;
   } catch (err) {
     const errorClass = classifyError(err);
     await stub.recordCallsBatch([
-      { ...caller, app: toolDef.app, tool: toolDef.tool_name, source: "remote", status: "error", error_class: errorClass, duration_ms: Math.round(performance.now() - t0) },
+      { ...caller, app: toolDef.app, tool: toolDef.tool_name, source: "remote-gateway", status: "error", error_class: errorClass, duration_ms: Math.round(performance.now() - t0) },
     ]);
     const cleanErr = new Error(redactText(err?.message || "Tool execution failed", redactionPatterns));
     cleanErr.errorClass = errorClass;
@@ -293,7 +293,7 @@ export async function handleMcpPost(request, env, stub, principal, requestId, js
         ...caller,
         app: "mcpfs",
         tool: "run_code",
-        source: "remote",
+        source: "remote-gateway",
         status: outcome.ok ? "ok" : "error",
         error_class: outcome.ok ? null : outcome.error_class,
         duration_ms: Math.round(performance.now() - t0),

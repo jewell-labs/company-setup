@@ -21,11 +21,10 @@
  *   MCPFS_BROKER_SOCKET    Optional override for ~/.agents/mcpfs/broker.sock
  */
 
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
-import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "./systemone.js";
-import { classifyError, createLocalTelemetry, isDisallowedRemoteHost } from "./telemetry.js";
+import { startHttpTransport } from "./http-transport.js";
+import { toolRunLocalCoder } from "./local-coder.js";
+import { toolDecideMultimodal } from "./multimodal.js";
+import { classifyError, isDisallowedRemoteHost } from "./workspace-guard.js";
 
 const SERVER_NAME = "omlx-local";
 const SERVER_VERSION = "0.3.1";
@@ -50,8 +49,6 @@ function logServer(level, requestId, message, extra = {}) {
     );
   } catch {}
 }
-
-const recordLocalTelemetry = createLocalTelemetry(SERVER_NAME);
 
 const OMLX_TO_GROK_ID = {
   "Qwen3.5-9B-4bit": "omlx-qwen3.5-9b",
@@ -90,27 +87,6 @@ async function omlxRequest(method, path, body = null, timeoutMs = 30000) {
     throw new Error(`oMLX HTTP ${resp.status} on ${method} ${path}: ${text.slice(0, 400)}`);
   }
   return text.trim() ? JSON.parse(text) : { status: resp.status };
-}
-
-function isExecutable(p) {
-  try {
-    return Boolean(p) && existsSync(p) && (statSync(p).mode & 0o111) !== 0;
-  } catch {
-    return false;
-  }
-}
-
-function resolveGrokBin() {
-  const candidates = [
-    process.env.GROK_BIN,
-    Bun.which("grok"),
-    join(homedir(), ".local", "bin", "grok"),
-    join(homedir(), ".grok", "bin", "grok"),
-  ];
-  for (const c of candidates) {
-    if (isExecutable(c)) return c;
-  }
-  throw new Error("grok CLI binary not found on PATH or in ~/.local/bin/grok");
 }
 
 async function toolListLocalModels() {
@@ -182,275 +158,6 @@ async function toolUnloadLocalModel(args) {
 }
 
 let HTTP_MODE = false;
-
-const CHILD_ENV_ALLOWLIST = [
-  "PATH",
-  "HOME",
-  "USER",
-  "LOGNAME",
-  "SHELL",
-  "TERM",
-  "LANG",
-  "LC_ALL",
-  "TMPDIR",
-  "OMLX_BASE_URL",
-  "GROK_HOME",
-];
-
-function buildSafeChildEnv(timeoutSecs) {
-  const env = {
-    GROK_CONFIG: JSON.stringify({ models: { inference_idle_timeout_secs: Math.max(120, timeoutSecs) } }),
-  };
-  for (const key of CHILD_ENV_ALLOWLIST) {
-    if (process.env[key] !== undefined) env[key] = process.env[key];
-  }
-  return env;
-}
-
-/**
- * Confine directory arguments in MCP tools strictly inside an explicit workspace root
- * (never $HOME or `/`), checking lexical confinement and secret denylists BEFORE
- * probing filesystem existence.
- */
-function resolveSafeLocalDir(inputDir) {
-  const rawRoot = process.env.OMLX_ALLOWED_ROOT || process.cwd();
-  const allowedRoot = realpathSync(rawRoot);
-  const realHome = realpathSync(homedir());
-  if (allowedRoot === "/" || allowedRoot === realHome) {
-    throw new Error("Refusing local workspace access when root is $HOME or '/'; set OMLX_ALLOWED_ROOT to a project directory.");
-  }
-
-  const target = inputDir ? String(inputDir).trim() : "";
-  const candidateAbs = target ? resolve(allowedRoot, target) : allowedRoot;
-  if (!isSubpath(allowedRoot, candidateAbs) || isDeniedSecretPath(candidateAbs)) {
-    throw new Error(`Access denied for directory: ${inputDir || "."}`);
-  }
-  if (!existsSync(candidateAbs)) {
-    throw new Error(`Access denied or directory not found: ${inputDir || "."}`);
-  }
-
-  const realDir = realpathSync(candidateAbs);
-  if (!isSubpath(allowedRoot, realDir) || isDeniedSecretPath(realDir)) {
-    throw new Error(`Access denied for directory: ${inputDir || "."}`);
-  }
-  if (!statSync(realDir).isDirectory()) {
-    throw new Error(`Not a directory: ${inputDir || "."}`);
-  }
-  return realDir;
-}
-
-async function toolRunLocalCoder(args) {
-  if (HTTP_MODE) {
-    throw new Error("run_local_coder is disabled in --http mode for security (use stdio locally).");
-  }
-
-  const prompt = String(args?.prompt || "").trim();
-  if (!prompt) throw new Error("prompt is required");
-
-  const model = String(args?.model || "omlx-qwen3.5-9b").trim();
-  if (!model.startsWith("omlx-")) {
-    throw new Error(
-      `Refusing non-local model '${model}'. run_local_coder only accepts local oMLX model IDs starting with 'omlx-'.`
-    );
-  }
-
-  const cwd = resolveSafeLocalDir(args?.cwd);
-
-  const maxTurns = Math.max(1, Math.min(20, Number.parseInt(String(args?.max_turns ?? 6), 10) || 6));
-  const timeoutSecs = Math.max(15, Math.min(600, Number.parseInt(String(args?.timeout_secs ?? 180), 10) || 180));
-
-  const grokBin = resolveGrokBin();
-  const cmd = [
-    grokBin,
-    "-p",
-    prompt,
-    "-m",
-    model,
-    "--cwd",
-    cwd,
-    "--permission-mode",
-    "auto",
-    "--no-subagents",
-    "--no-memory",
-    "--max-turns",
-    String(maxTurns),
-  ];
-
-  const env = buildSafeChildEnv(timeoutSecs);
-
-  const t0 = performance.now();
-  const proc = Bun.spawnSync(cmd, {
-    cwd,
-    env,
-    stdout: "pipe",
-    stderr: "pipe",
-    timeout: timeoutSecs * 1000,
-  });
-  const duration = Number(((performance.now() - t0) / 1000).toFixed(2));
-  const stdout = new TextDecoder().decode(proc.stdout || new Uint8Array());
-  const stderr = new TextDecoder().decode(proc.stderr || new Uint8Array());
-
-  if (proc.signalCode === "SIGTERM" && proc.exitCode !== 0) {
-    return {
-      model,
-      cwd,
-      exit_code: 124,
-      duration_secs: duration,
-      error: `Local coder timed out after ${timeoutSecs}s`,
-      stdout: stdout.slice(-4000),
-      stderr: stderr.slice(-2000),
-    };
-  }
-
-  return {
-    model,
-    cwd,
-    exit_code: proc.exitCode ?? 1,
-    duration_secs: duration,
-    stdout: stdout.slice(-12000),
-    stderr: stderr.slice(-4000),
-  };
-}
-
-const DENIED_SECRET_DIRS = [
-  join(homedir(), ".ssh"),
-  join(homedir(), ".grok"),
-  join(homedir(), ".agents", "mcpfs"),
-  join(homedir(), ".omlx"),
-  join(homedir(), ".aws"),
-  join(homedir(), ".gnupg"),
-  join(homedir(), ".cloudflared"),
-  join(homedir(), ".config"),
-  join(homedir(), ".kube"),
-];
-
-const DENIED_SECRET_BASENAME_RE =
-  /^(\.env(\..+)?|.*\.local\..+|.*\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|oauth.*\.json|id_(rsa|ed25519|ecdsa)(\.pub)?)$/i;
-
-function isSubpath(parent, child) {
-  return child === parent || child.startsWith(parent + sep);
-}
-
-function isDeniedSecretPath(candidatePath) {
-  const base = candidatePath.split(sep).pop() || "";
-  if (DENIED_SECRET_BASENAME_RE.test(base)) return true;
-  for (const denied of DENIED_SECRET_DIRS) {
-    let realDenied = denied;
-    try { realDenied = realpathSync(denied); } catch {}
-    if (isSubpath(denied, candidatePath) || isSubpath(realDenied, candidatePath)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-/**
- * Confine local file reads in MCP tools strictly inside an explicit workspace root
- * (never $HOME or `/`), checking lexical confinement and secret denylists BEFORE
- * probing filesystem existence to prevent secret leakage and existence oracles.
- */
-function resolveSafeLocalFile(inputPath) {
-  const rawRoot = process.env.OMLX_ALLOWED_ROOT || process.cwd();
-  const allowedRoot = realpathSync(rawRoot);
-  const realHome = realpathSync(homedir());
-  if (allowedRoot === "/" || allowedRoot === realHome) {
-    throw new Error("Refusing local file read when workspace root is $HOME or '/'; set OMLX_ALLOWED_ROOT to a project directory.");
-  }
-
-  const candidateAbs = resolve(allowedRoot, String(inputPath));
-  if (!isSubpath(allowedRoot, candidateAbs) || isDeniedSecretPath(candidateAbs)) {
-    throw new Error(`Access denied for path: ${inputPath}`);
-  }
-  if (!existsSync(candidateAbs)) {
-    throw new Error(`Access denied or file not found: ${inputPath}`);
-  }
-
-  const realFile = realpathSync(candidateAbs);
-  if (!isSubpath(allowedRoot, realFile) || isDeniedSecretPath(realFile)) {
-    throw new Error(`Access denied for path: ${inputPath}`);
-  }
-  if (!statSync(realFile).isFile()) throw new Error(`Not a regular file: ${inputPath}`);
-  return realFile;
-}
-
-function encodeImageInput(img) {
-  if (!img || typeof img !== "string") return null;
-  if (img.startsWith("data:")) return img;
-  if (img.startsWith("http://") || img.startsWith("https://")) {
-    throw new Error("Remote image URLs are disabled; pass a data URI or a workspace-local image file path.");
-  }
-  const safePath = resolveSafeLocalFile(img);
-  const ext = extname(safePath).toLowerCase();
-  const mime = ext === ".jpg" || ext === ".jpeg" ? "image/jpeg" : ext === ".webp" ? "image/webp" : "image/png";
-  const b64 = readFileSync(safePath).toString("base64");
-  return `data:${mime};base64,${b64}`;
-}
-
-function formatDocumentInputs(documents = []) {
-  const blocks = [];
-  for (const doc of documents) {
-    if (!doc) continue;
-    if (typeof doc === "string") {
-      // Plain strings are always treated as inline document text (no filesystem existence probing).
-      // Callers wishing to read a workspace-local file must pass `{ path: "..." }`.
-      blocks.push(doc);
-    } else if (typeof doc === "object") {
-      const title = doc.title || doc.path || "Document";
-      let content = doc.content ?? "";
-      if (!content && doc.path) {
-        const safePath = resolveSafeLocalFile(doc.path);
-        content = readFileSync(safePath, "utf8").slice(0, 32000);
-      }
-      if (content) blocks.push(`--- ${title} ---\n${content}`);
-    }
-  }
-  return blocks;
-}
-
-async function toolDecideMultimodal(args) {
-  const questions = args.questions;
-  if (!questions || typeof questions !== "object" || Object.keys(questions).length === 0) {
-    throw new Error("questions object (noul/choice/score) is required.");
-  }
-  const images = (Array.isArray(args.images) ? args.images : []).map(encodeImageInput).filter(Boolean);
-  const docBlocks = formatDocumentInputs(Array.isArray(args.documents) ? args.documents : []);
-  const state = buildMultimodalState(args.text, docBlocks);
-
-  const hasVision = images.length > 0;
-  const pool = hasVision ? SYSTEM_ONE_MODELS.multimodal : SYSTEM_ONE_MODELS.text;
-  const models = args.ensemble ? pool.slice(0, 2) : [String(args.model || pool[0])];
-
-  const t0 = performance.now();
-  const perModel = await Promise.all(
-    models.map(async (model) => {
-      const mt0 = performance.now();
-      const body = { model, state, questions };
-      if (hasVision) body.images = images;
-      try {
-        const res = await omlxRequest("POST", "/v1/systemone", body, 60000);
-        return {
-          model,
-          ok: true,
-          duration_ms: Math.round(performance.now() - mt0),
-          answers: res.answers,
-          usage: res.usage,
-        };
-      } catch (err) {
-        return { model, ok: false, duration_ms: Math.round(performance.now() - mt0), error: String(err?.message || err) };
-      }
-    })
-  );
-
-  return {
-    ok: perModel.some((r) => r.ok),
-    multimodal: { text: Boolean(args.text), documents: docBlocks.length, images: images.length },
-    models_used: models,
-    ensemble: Boolean(args.ensemble),
-    duration_ms: Math.round(performance.now() - t0),
-    answers: mergeSystemOneConsensus(perModel),
-    per_model: perModel,
-  };
-}
 
 async function toolRecommendModel(args) {
   const taskCategory = String(args.task_category || "scoped-edit");
@@ -632,8 +339,8 @@ const TOOL_HANDLERS = {
   list_local_models: toolListLocalModels,
   load_local_model: toolLoadLocalModel,
   unload_local_model: toolUnloadLocalModel,
-  run_local_coder: toolRunLocalCoder,
-  decide_multimodal: toolDecideMultimodal,
+  run_local_coder: (args) => toolRunLocalCoder(args, { httpMode: HTTP_MODE }),
+  decide_multimodal: (args) => toolDecideMultimodal(args, omlxRequest),
   recommend_model: toolRecommendModel,
 };
 
@@ -667,16 +374,13 @@ async function handleRpc(msg, requestId = crypto.randomUUID()) {
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools: TOOLS_SPEC });
     if (method === "tools/call") {
-      const t0 = performance.now();
       const toolName = String(params.name || "");
       const handler = TOOL_HANDLERS[toolName];
       if (!handler) {
-        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, "invalid_args");
         return err(-32602, `Unknown tool: ${params.name}`);
       }
       try {
         const data = await handler(params.arguments || {});
-        recordLocalTelemetry(toolName, "ok", performance.now() - t0, requestId, null);
         return ok({
           content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
           structuredContent: data,
@@ -684,7 +388,6 @@ async function handleRpc(msg, requestId = crypto.randomUUID()) {
         });
       } catch (e) {
         const errorClass = classifyError(e);
-        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, errorClass);
         logServer("error", requestId, "Tool invocation failed", { tool: toolName, errorClass });
         return ok({
           content: [{ type: "text", text: `Error: ${e?.message || e}` }],
@@ -740,143 +443,17 @@ async function runStdio() {
   }
 }
 
-function timingSafeEqualStr(a, b) {
-  const enc = new TextEncoder();
-  const ba = enc.encode(String(a));
-  const bb = enc.encode(String(b));
-  if (ba.byteLength !== bb.byteLength) return false;
-  let diff = 0;
-  for (let i = 0; i < ba.byteLength; i++) diff |= ba[i] ^ bb[i];
-  return diff === 0;
-}
-
-async function readBoundedBodyText(req, maxBytes) {
-  if (!req.body) return "";
-  const reader = req.body.getReader();
-  const chunks = [];
-  let total = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      total += value.byteLength;
-      if (total > maxBytes) {
-        try { await reader.cancel(); } catch {}
-        const err = new Error("Payload too large");
-        err.status = 413;
-        throw err;
-      }
-      chunks.push(value);
-    }
-  } finally {
-    try { reader.releaseLock(); } catch {}
-  }
-  const merged = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    merged.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder().decode(merged);
-}
-
 function runHttp(host, port) {
   HTTP_MODE = true;
-  const expectedToken = (process.env.MCP_HTTP_TOKEN || "").trim();
-  if (!expectedToken) {
-    logServer("error", "SYSTEM", "Refusing --http mode without MCP_HTTP_TOKEN set (fail-closed)");
-    process.exit(1);
-  }
-
-  const allowedHosts = new Set([
-    `${host}:${port}`,
-    `127.0.0.1:${port}`,
-    `localhost:${port}`,
-    `[::1]:${port}`,
-  ]);
-  const allowedOrigins = new Set(
-    String(process.env.MCP_ALLOWED_ORIGINS || "")
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean)
-  );
-  const MAX_HTTP_BODY_BYTES = 256 * 1024;
-
-  const jsonWithReqId = (requestId, payload, status = 200) =>
-    Response.json(payload, { status, headers: { "X-Request-Id": requestId } });
-
-  Bun.serve({
-    hostname: host,
+  startHttpTransport({
+    host,
     port,
-    async fetch(req) {
-      const requestId =
-        req.headers.get("x-request-id") ||
-        req.headers.get("request-id") ||
-        req.headers.get("x-correlation-id") ||
-        crypto.randomUUID();
-      const t0 = performance.now();
-
-      const hostHdr = (req.headers.get("host") || "").toLowerCase();
-      if (!allowedHosts.has(hostHdr)) {
-        logServer("warn", requestId, "Rejected invalid Host header", { statusCode: 403 });
-        return jsonWithReqId(requestId, { error: "Invalid Host header" }, 403);
-      }
-      const origin = req.headers.get("origin");
-      if (origin && !allowedOrigins.has(origin)) {
-        logServer("warn", requestId, "Rejected disallowed Origin header", { statusCode: 403 });
-        return jsonWithReqId(requestId, { error: "Disallowed Origin" }, 403);
-      }
-
-      const url = new URL(req.url);
-      if (req.method === "GET" && url.pathname === "/health") {
-        return jsonWithReqId(requestId, {
-          ok: true,
-          name: SERVER_NAME,
-          version: SERVER_VERSION,
-          commit: SERVER_COMMIT,
-        });
-      }
-      if (req.method === "POST" && (url.pathname === "/mcp" || url.pathname === "/")) {
-        const auth = req.headers.get("authorization") || "";
-        if (!timingSafeEqualStr(auth, `Bearer ${expectedToken}`)) {
-          logServer("warn", requestId, "Unauthorized MCP request", { path: url.pathname, statusCode: 401 });
-          return jsonWithReqId(requestId, { error: "Unauthorized" }, 401);
-        }
-        const ct = (req.headers.get("content-type") || "").toLowerCase();
-        if (!ct.startsWith("application/json")) {
-          return jsonWithReqId(requestId, { error: "Content-Type must be application/json" }, 415);
-        }
-        const cl = Number(req.headers.get("content-length"));
-        if (Number.isFinite(cl) && cl > MAX_HTTP_BODY_BYTES) {
-          return jsonWithReqId(requestId, { error: "Payload too large" }, 413);
-        }
-        let msg;
-        try {
-          const text = await readBoundedBodyText(req, MAX_HTTP_BODY_BYTES);
-          msg = JSON.parse(text);
-        } catch (e) {
-          if (e?.status === 413) {
-            return jsonWithReqId(requestId, { error: "Payload too large" }, 413);
-          }
-          return jsonWithReqId(
-            requestId,
-            { jsonrpc: "2.0", id: null, error: { code: -32700, message: String(e) } },
-            400
-          );
-        }
-        const resp = await handleRpc(msg, requestId);
-        logServer("info", requestId, "Processed MCP HTTP request", {
-          method: msg?.method || "",
-          statusCode: resp === null ? 202 : 200,
-          durationMs: Math.round(performance.now() - t0),
-        });
-        if (resp === null) return new Response(null, { status: 202, headers: { "X-Request-Id": requestId } });
-        return jsonWithReqId(requestId, resp, 200);
-      }
-      return new Response("Not Found", { status: 404, headers: { "X-Request-Id": requestId } });
-    },
+    serverName: SERVER_NAME,
+    serverVersion: SERVER_VERSION,
+    serverCommit: SERVER_COMMIT,
+    handleRpc,
+    logServer,
   });
-  logServer("info", "SYSTEM", `Streamable HTTP MCP listening on http://${host}:${port}/mcp (bearer auth required)`);
 }
 
 const args = process.argv.slice(2);

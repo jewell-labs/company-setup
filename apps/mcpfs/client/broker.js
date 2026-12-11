@@ -11,6 +11,7 @@
  */
 
 import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
+import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
   emitEvent,
@@ -22,8 +23,13 @@ import {
   validateGatewayUrl,
   writeOAuthStateAtomic,
 } from "./common.js";
+import { appendLocalTelemetrySpool, normalizeLocalTelemetryEvent } from "./telemetry.js";
 
 const EXPIRY_SKEW_MS = 60_000;
+const TELEMETRY_MAX_QUEUE = 500;
+const TELEMETRY_FLUSH_SIZE = 50;
+const TELEMETRY_FLUSH_MS = 3000;
+const TELEMETRY_MAX_BODY_BYTES = 128 * 1024;
 
 export function spawnBrokerDetached(dir = getMcpfsDir(), socketPath = getBrokerSocketPath(dir)) {
   const brokerScript = Bun.fileURLToPath(import.meta.url);
@@ -103,6 +109,66 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
     }
 
     let inFlightRefresh = null;
+    const telemetryQueue = [];
+    const recentTelemetry = [];
+    let telemetryTimer = null;
+    let telemetryFlushing = false;
+
+    async function flushTelemetry() {
+      if (telemetryFlushing || telemetryQueue.length === 0 || process.env.MCPFS_LOCAL_TELEMETRY === "0") return;
+      telemetryFlushing = true;
+      const batch = telemetryQueue.splice(0, TELEMETRY_FLUSH_SIZE);
+      try {
+        const state = await getValidAccessState(false);
+        const gatewayOrigin = validateGatewayUrl(state.gateway, true);
+        await fetch(`${gatewayOrigin}/api/telemetry/batch`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${state.access_token}`,
+            "X-Request-Id": crypto.randomUUID(),
+          },
+          body: JSON.stringify({ events: batch }),
+          redirect: "manual",
+          signal: AbortSignal.timeout(2000),
+        });
+      } catch {
+        // Offline or unauthenticated: local JSONL spool already persisted the events
+      } finally {
+        telemetryFlushing = false;
+      }
+    }
+
+    function enqueueTelemetry(rawEvents) {
+      let defaultMachineId = hostname().split(".")[0] || "local";
+      try {
+        const st = readOAuthState(dir);
+        if (st?.machine_id) defaultMachineId = st.machine_id;
+      } catch {}
+      const normalized = rawEvents
+        .filter((ev) => ev && typeof ev === "object" && !Array.isArray(ev))
+        .slice(0, 100)
+        .map((ev) => normalizeLocalTelemetryEvent(ev, defaultMachineId));
+      if (normalized.length === 0) return 0;
+
+      appendLocalTelemetrySpool(dir, normalized);
+      for (const ev of normalized) {
+        recentTelemetry.push(ev);
+        if (recentTelemetry.length > 200) recentTelemetry.shift();
+        if (telemetryQueue.length >= TELEMETRY_MAX_QUEUE) telemetryQueue.shift();
+        telemetryQueue.push(ev);
+      }
+      if (telemetryQueue.length >= TELEMETRY_FLUSH_SIZE) {
+        queueMicrotask(() => { flushTelemetry(); });
+      } else if (!telemetryTimer) {
+        telemetryTimer = setTimeout(() => {
+          telemetryTimer = null;
+          flushTelemetry();
+        }, TELEMETRY_FLUSH_MS);
+        if (typeof telemetryTimer?.unref === "function") telemetryTimer.unref();
+      }
+      return normalized.length;
+    }
 
     async function doSingleFlightRefresh(force = false) {
       if (inFlightRefresh) return await inFlightRefresh;
@@ -226,6 +292,23 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
               machine_name: state.machine_name,
               gateway: state.gateway,
             });
+          }
+
+          if (req.method === "POST" && url.pathname === "/telemetry") {
+            const rawText = await req.text();
+            if (Buffer.byteLength(rawText, "utf8") > TELEMETRY_MAX_BODY_BYTES) {
+              return Response.json({ error: "Payload too large" }, { status: 413 });
+            }
+            let body = null;
+            try { body = JSON.parse(rawText); } catch {}
+            const list = Array.isArray(body?.events) ? body.events : body && typeof body === "object" ? [body] : [];
+            const accepted = enqueueTelemetry(list);
+            return Response.json({ ok: true, accepted });
+          }
+
+          if (req.method === "GET" && url.pathname === "/telemetry/recent") {
+            const limit = Math.max(1, Math.min(200, Number(url.searchParams.get("limit")) || 50));
+            return Response.json({ ok: true, events: recentTelemetry.slice(-limit).reverse() });
           }
 
           if (req.method === "POST" && url.pathname === "/shutdown") {

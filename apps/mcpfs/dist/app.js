@@ -10,7 +10,7 @@
     statsDebounceTimer: null,
     reconnectDelay: 1000,
     activityRows: [],
-    filters: { machine: "", app: "", status: "" },
+    filters: { machine: "", app: "", source: "", status: "" },
   };
 
   function el(tag, attrs, children) {
@@ -170,7 +170,7 @@
           el("td", { class: "mono muted", text: r.worker_id }),
           el("td", { class: "mono", text: r.repo }),
           el("td", { class: "mono", text: r.app + "." + r.tool }),
-          el("td", {}, [el("span", { class: "pill " + (r.source === "local" ? "local" : "remote"), text: r.source })]),
+          el("td", {}, [el("span", { class: "pill " + (String(r.source || "").startsWith("local") ? "local" : "remote"), text: r.source })]),
           el("td", {}, [el("span", { class: "pill " + (r.status === "error" ? "error" : "ok"), text: r.status === "error" ? (r.error_class || "error") : "ok" })]),
           el("td", { class: "mono", text: (Number(r.duration_ms) || 0) + " ms" }),
           el("td", { class: "mono muted", text: String(r.request_id || "").slice(0, 24) }),
@@ -278,6 +278,7 @@
     const qs = new URLSearchParams({ limit: "100" });
     if (state.filters.machine) qs.set("machine", state.filters.machine);
     if (state.filters.app) qs.set("app", state.filters.app);
+    if (state.filters.source) qs.set("source", state.filters.source);
     if (state.filters.status) qs.set("status", state.filters.status);
     const data = await apiFetch("/api/activity?" + qs.toString());
     state.activityRows = Array.isArray(data.calls) ? data.calls : [];
@@ -314,6 +315,7 @@
     const qs = new URLSearchParams();
     if (state.filters.machine) qs.set("machine", state.filters.machine);
     if (state.filters.app) qs.set("app", state.filters.app);
+    if (state.filters.source) qs.set("source", state.filters.source);
     if (state.filters.status === "error") qs.set("status", "error");
     const wsUrl = proto + "//" + location.host + "/api/events" + (qs.toString() ? "?" + qs.toString() : "");
 
@@ -335,9 +337,17 @@
           if (msg.type === "hello" && msg.catalog_version) {
             document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;
           } else if (msg.type === "call.recorded" && msg.call) {
-            state.activityRows.unshift(msg.call);
-            if (state.activityRows.length > 200) state.activityRows.length = 200;
-            renderActivity();
+            const c = msg.call;
+            const matches =
+              (!state.filters.machine || c.machine_id === state.filters.machine) &&
+              (!state.filters.app || c.app === state.filters.app) &&
+              (!state.filters.source || c.source === state.filters.source) &&
+              (!state.filters.status || c.status === state.filters.status);
+            if (matches) {
+              state.activityRows.unshift(c);
+              if (state.activityRows.length > 200) state.activityRows.length = 200;
+              renderActivity();
+            }
             scheduleStatsRefresh();
           } else if (msg.type === "catalog.changed") {
             if (msg.catalog_version) document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;
@@ -388,6 +398,7 @@
   document.getElementById("apply-filters-btn").addEventListener("click", () => {
     state.filters.machine = document.getElementById("filter-machine").value.trim();
     state.filters.app = document.getElementById("filter-app").value.trim();
+    state.filters.source = document.getElementById("filter-source").value;
     state.filters.status = document.getElementById("filter-status").value;
     loadActivity().catch(() => {});
     connectWebSocket();

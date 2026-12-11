@@ -3,7 +3,7 @@
  * for `McpfsAccount` Durable Object.
  */
 
-import { generatePrefixedId, normalizeErrorClass, sanitizeUntrustedText } from "../security.js";
+import { generatePrefixedId, normalizeCallSource, normalizeErrorClass, sanitizeUntrustedText } from "../security.js";
 
 export function recordCallsBatch(storage, events = [], broadcast) {
   if (!Array.isArray(events) || events.length === 0) return { ok: true, inserted: 0 };
@@ -27,7 +27,7 @@ export function recordCallsBatch(storage, events = [], broadcast) {
       const repo = sanitizeUntrustedText(ev.repo || "unknown", 128);
       const app = sanitizeUntrustedText(ev.app || "mcpfs", 64);
       const tool = sanitizeUntrustedText(ev.tool || "unknown", 64);
-      const source = ev.source === "local" ? "local" : "remote";
+      const source = normalizeCallSource(ev.source, "remote-gateway");
       const status = ev.status === "error" ? "error" : "ok";
       const errorClass = status === "error" ? normalizeErrorClass(ev.error_class) : null;
       const durationMs = Math.max(0, Math.min(3_600_000, Math.round(Number(ev.duration_ms) || 0)));
@@ -97,18 +97,22 @@ export function recordCallsBatch(storage, events = [], broadcast) {
   });
 
   for (const row of written) {
-    const tags = ["all", `app:${row.app}`, `machine:${row.machine_id}`];
+    const tags = ["all", `app:${row.app}`, `machine:${row.machine_id}`, `source:${row.source}`];
     if (row.status === "error") tags.push("status:error");
     broadcast({ type: "call.recorded", call: row }, tags);
   }
   return { ok: true, inserted: written.length };
 }
 
-export function getActivity(sql, { machine = "", app = "", status = "", limit = 100 } = {}) {
+export function getActivity(sql, { machine = "", app = "", source = "", status = "", limit = 100 } = {}) {
   const clauses = [];
   const params = [];
   if (machine) { clauses.push("machine_id = ?"); params.push(sanitizeUntrustedText(machine, 64)); }
   if (app) { clauses.push("app = ?"); params.push(sanitizeUntrustedText(app, 64)); }
+  if (source) {
+    const normSource = normalizeCallSource(source, "");
+    if (normSource) { clauses.push("source = ?"); params.push(normSource); }
+  }
   if (status === "ok" || status === "error") { clauses.push("status = ?"); params.push(status); }
   const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
   const cap = Math.max(1, Math.min(200, Number(limit) || 100));
@@ -146,8 +150,8 @@ export function getStats(sql, { windowHours = 24 } = {}) {
       `SELECT
          COALESCE(SUM(calls), 0) AS total_calls,
          COALESCE(SUM(errors), 0) AS total_errors,
-         COALESCE(SUM(CASE WHEN source = 'local' THEN calls ELSE 0 END), 0) AS local_calls,
-         COALESCE(SUM(CASE WHEN source = 'remote' THEN calls ELSE 0 END), 0) AS remote_calls,
+         COALESCE(SUM(CASE WHEN source LIKE 'local%' THEN calls ELSE 0 END), 0) AS local_calls,
+         COALESCE(SUM(CASE WHEN source LIKE 'remote%' THEN calls ELSE 0 END), 0) AS remote_calls,
          COALESCE(SUM(duration_sum), 0) AS duration_sum,
          COALESCE(SUM(b_le10), 0) AS b_le10,
          COALESCE(SUM(b_le50), 0) AS b_le50,

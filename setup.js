@@ -87,7 +87,7 @@ async function loadConfig(repoOverride, refOverride) {
       schema[sec] = schema[sec] || {};
       for (const [k, v] of Object.entries(tbl)) {
         if (typeof v === "object" && v !== null && "value" in v) {
-          schema[sec][k] = { ...(schema[sec][k] || {}), value: v.value };
+          schema[sec][k] = { ...schema[sec][k], value: v.value };
         } else if (schema[sec][k] && typeof schema[sec][k] === "object" && "value" in schema[sec][k]) {
           schema[sec][k].value = v;
         } else {
