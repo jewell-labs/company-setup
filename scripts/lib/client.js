@@ -88,9 +88,14 @@ export function configureSshClientPeer(
     ? `\n  LocalForward 127.0.0.1:${omlxPort} 127.0.0.1:${omlxPort}\n  ControlMaster auto\n  ControlPath ~/.ssh/cm-%r@%h:%p\n  ControlPersist ${controlPersist}`
     : "";
 
+  // Keepalives live in the alias-level Host block: Match ... exec only applies when cloudflared ssh-gen
+  // succeeds, so keeping them there left `ssh -G <alias>` on OpenSSH defaults (ServerAliveInterval 0).
+  // OpenSSH uses the first value obtained, and this block precedes the Match block.
   const block = `${startMarker}
 Host ${targetHost}
   HostName ${fqdn}${fwdLines}
+  ServerAliveInterval ${serverAliveInterval}
+  ServerAliveCountMax ${serverAliveCountMax}
 
 Match host ${fqdn} exec "${cfd} access ssh-gen --hostname %h"
   User ${targetUser}
@@ -98,8 +103,6 @@ Match host ${fqdn} exec "${cfd} access ssh-gen --hostname %h"
   IdentityFile ~/.cloudflared/${fqdn}-cf_key
   CertificateFile ~/.cloudflared/${fqdn}-cf_key-cert.pub
   IdentitiesOnly yes
-  ServerAliveInterval ${serverAliveInterval}
-  ServerAliveCountMax ${serverAliveCountMax}
 ${endMarker}`;
 
   const orig = existsSync(cfgPath) ? readFileSync(cfgPath, "utf8") : "";
@@ -335,6 +338,15 @@ export async function verifyClient(cfg) {
       new RegExp(`^\\s*ServerAliveCountMax\\s+${wantAliveMax}\\s*$`, "im").test(keepaliveScope);
     if (hasKeepalives) checkPass(`~/.ssh/config sets SSH keepalives (ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
     else checkFail(`~/.ssh/config missing SSH keepalives (expected ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
+
+    // Verify what OpenSSH actually resolves for the alias, not just what the file contains.
+    const eff = sh(["ssh", "-G", hostName]);
+    const effOk =
+      eff.ok &&
+      new RegExp(`^serveralivecountmax\\s+${wantAliveMax}\\s*$`, "im").test(eff.stdout) &&
+      new RegExp(`^serveraliveinterval\\s+${wantAliveInt}\\s*$`, "im").test(eff.stdout);
+    if (effOk) checkPass(`ssh -G ${hostName} resolves ServerAliveInterval ${wantAliveInt} + ServerAliveCountMax ${wantAliveMax}`);
+    else checkFail(`ssh -G ${hostName} does not resolve expected keepalives (ServerAliveInterval ${wantAliveInt}, ServerAliveCountMax ${wantAliveMax})`);
   } else {
     checkFail("~/.ssh/config missing");
   }
