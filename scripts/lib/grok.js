@@ -40,6 +40,7 @@ export const CORE_RULE_FILES = [
   "03-parallel-workers.md",
   "04-testing-and-hooks.md",
   "05-mcpfs.md",
+  "06-logging.md",
 ];
 
 export const MCPFS_CLIENT_FILES = [
