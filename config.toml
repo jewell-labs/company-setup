@@ -82,6 +82,24 @@ description = "Power management policy applied to the host via pmset and com.<co
 options = ["always-on (sleep=0, disksleep=0, standby=0, powernap=0, autorestart=1, womp=1, tcpkeepalive=1)", "laptop-safe (do not modify pmset)"]
 recommended = "Use 'always-on' for Mac Studio / Mac mini servers; client --bidirectional automatically uses 'laptop-safe'."
 
+[host.tunnel_protocol]
+value = "http2"
+description = "Transport protocol passed to `cloudflared tunnel --protocol <proto> run` for edge connectivity."
+options = ["http2", "quic", "auto"]
+recommended = "Use 'http2' (TCP) to avoid UDP/QUIC NAT idle timeouts on Wi-Fi and consumer routers that drop long-lived SSH sessions; use 'quic' or 'auto' only on wired networks with reliable UDP."
+
+[host.sshd_client_alive_interval]
+value = 30
+description = "OpenSSH server ClientAliveInterval (seconds) written to /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf."
+options = ["Integer seconds (e.g. 15, 30, 60; 0 disables)"]
+recommended = "Use 30 so sshd sends encrypted SSH keepalives every 30s over the tunnel, preventing Cloudflare Edge idle WebSocket closes."
+
+[host.sshd_client_alive_count_max]
+value = 6
+description = "OpenSSH server ClientAliveCountMax written to /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf."
+options = ["Integer count (e.g. 3-10; 6 * 30s = 3m blip tolerance)"]
+recommended = "Use 6 (3 minutes total tolerance with a 30s interval) to survive brief Wi-Fi or roaming blips without dropping multiplexed sessions."
+
 [omlx.enabled]
 value = true
 description = "Whether to provision and verify the local oMLX Apple Silicon inference server on the host."
@@ -171,6 +189,18 @@ value = "10m"
 description = "OpenSSH ControlPersist duration for multiplexed client connections carrying LocalForward."
 options = ["OpenSSH duration: '5m', '10m', '30m', 'yes'"]
 recommended = "Use '10m' so repeated ssh commands and oMLX LocalForward stay warm with zero handshake latency."
+
+[client.server_alive_interval]
+value = 30
+description = "OpenSSH client ServerAliveInterval (seconds) written to ~/.ssh/config Match blocks for Cloudflare Access hosts."
+options = ["Integer seconds (e.g. 15, 30, 60; 0 disables)"]
+recommended = "Use 30 so the client sends encrypted SSH keepalives over the cloudflared Access WebSocket every 30s, preventing 30-60 minute idle disconnects."
+
+[client.server_alive_count_max]
+value = 6
+description = "OpenSSH client ServerAliveCountMax written to ~/.ssh/config Match blocks for Cloudflare Access hosts."
+options = ["Integer count (e.g. 3-10; 6 * 30s = 3m blip tolerance)"]
+recommended = "Use 6 (3 minutes total tolerance with a 30s interval) so brief network blips do not kill ControlMaster sessions while dead sockets still clean up promptly."
 
 [client.peers]
 value = []

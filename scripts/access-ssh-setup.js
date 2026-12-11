@@ -11,10 +11,15 @@
 import { userInfo } from "node:os";
 import {
   CF_SLUG_RE,
+  DEFAULT_CLIENT_ALIVE_COUNT_MAX,
+  DEFAULT_CLIENT_ALIVE_INTERVAL,
+  DEFAULT_TUNNEL_PROTOCOL,
   HEX_OR_ID_RE,
   PORT_RE,
   formatProvisionSummaryText,
   keychainToken,
+  normalizeKeepaliveInt,
+  normalizeTunnelProtocol,
   provisionCloudflareAccess,
   verifyCloudflareAccess,
 } from "./lib/cloudflare-access.js";
@@ -117,6 +122,9 @@ async function main() {
     if (emailDomain) validatePattern("EMAIL_DOMAIN", emailDomain, CF_SLUG_RE, "email domain");
     validatePattern("SSH_USER", sshUser, CF_SLUG_RE, "username");
     const skipLaunchAgent = (process.env.SKIP_LAUNCHAGENT || "").trim() === "1";
+    const tunnelProtocol = normalizeTunnelProtocol((process.env.TUNNEL_PROTOCOL || DEFAULT_TUNNEL_PROTOCOL).trim());
+    const clientAliveInterval = normalizeKeepaliveInt("CLIENT_ALIVE_INTERVAL", (process.env.CLIENT_ALIVE_INTERVAL || "").trim(), DEFAULT_CLIENT_ALIVE_INTERVAL);
+    const clientAliveCountMax = normalizeKeepaliveInt("CLIENT_ALIVE_COUNT_MAX", (process.env.CLIENT_ALIVE_COUNT_MAX || "").trim(), DEFAULT_CLIENT_ALIVE_COUNT_MAX);
 
     const result = await provisionCloudflareAccess({
       token,
@@ -130,6 +138,9 @@ async function main() {
       sshUser,
       omlxHost,
       omlxPort,
+      tunnelProtocol,
+      clientAliveInterval,
+      clientAliveCountMax,
       skipLaunchAgent,
       onStep(step, data) {
         emit("step", { step, ...data });
