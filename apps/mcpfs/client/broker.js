@@ -30,6 +30,7 @@ export async function probeBrokerHealth(socketPath = getBrokerSocketPath()) {
   try {
     const resp = await fetch("http://localhost/health", {
       unix: socketPath,
+      headers: { "X-MCPFS-Broker": "1" },
       redirect: "manual",
       signal: AbortSignal.timeout(400),
     });
@@ -170,6 +171,10 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
     server = Bun.serve({
       unix: socketPath,
       async fetch(req) {
+        const host = (req.headers.get("host") || "").toLowerCase();
+        if (host !== "localhost" || req.headers.get("x-mcpfs-broker") !== "1") {
+          return Response.json({ error: "Forbidden broker request" }, { status: 403 });
+        }
         const url = new URL(req.url);
         try {
           if (req.method === "GET" && url.pathname === "/health") {

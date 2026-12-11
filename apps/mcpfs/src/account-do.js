@@ -88,6 +88,12 @@ export class McpfsAccount extends DurableObject {
       CREATE INDEX IF NOT EXISTS idx_sessions_access ON machine_sessions(access_hash);
       CREATE INDEX IF NOT EXISTS idx_sessions_refresh ON machine_sessions(refresh_hash);
 
+      CREATE TABLE IF NOT EXISTS refresh_token_history (
+        token_hash TEXT PRIMARY KEY,
+        machine_id TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS oauth_csrf (
         token_hash TEXT PRIMARY KEY,
         email TEXT NOT NULL,
@@ -173,6 +179,7 @@ export class McpfsAccount extends DurableObject {
     sql.exec("DELETE FROM call_stats_hourly WHERE hour_bucket < ?", now - RETENTION_HOURLY_MS);
     sql.exec("DELETE FROM oauth_csrf WHERE expires_at < ?", now);
     sql.exec("DELETE FROM oauth_codes WHERE expires_at < ?", now);
+    sql.exec("DELETE FROM refresh_token_history WHERE expires_at < ?", now);
     await this.ctx.storage.setAlarm(now + ALARM_INTERVAL_MS);
   }
 
@@ -281,45 +288,80 @@ export class McpfsAccount extends DurableObject {
 
   async rotateRefreshToken({ refreshToken, accessTtlSecs, refreshTtlSecs }) {
     const sql = this.ctx.storage.sql;
+    // Compute all hashes BEFORE touching SQLite so the read + reuse check + CAS update
+    // execute synchronously inside transactionSync with ZERO intervening awaits (prevents TOCTOU race).
     const hash = await sha256Hex(refreshToken);
-
-    // Check reuse of previously rotated refresh token -> revoke ENTIRE family!
-    const reused = sql
-      .exec("SELECT machine_id FROM machine_sessions WHERE prev_refresh_hash = ?", hash)
-      .toArray();
-    if (reused.length > 0) {
-      const mid = reused[0].machine_id;
-      this.revokeMachine(mid);
-      return { ok: false, error: "Refresh token reuse detected; machine session family revoked" };
-    }
-
-    const rows = sql.exec("SELECT * FROM machine_sessions WHERE refresh_hash = ?", hash).toArray();
-    if (rows.length === 0) return { ok: false, error: "Unknown refresh token" };
-    const session = rows[0];
-    const now = Date.now();
-    if (session.revoked || session.refresh_expires_at < now) {
-      return { ok: false, error: "Machine session revoked or refresh token expired" };
-    }
-
     const newAccess = `mcpfs_at_${randomToken(32)}`;
     const newRefresh = `mcpfs_rt_${randomToken(32)}`;
     const newAccessHash = await sha256Hex(newAccess);
     const newRefreshHash = await sha256Hex(newRefresh);
+    const now = Date.now();
 
-    sql.exec(
-      `UPDATE machine_sessions
-       SET access_hash = ?, access_expires_at = ?, prev_refresh_hash = refresh_hash,
-           refresh_hash = ?, refresh_expires_at = ?, last_used_at = ?
-       WHERE machine_id = ?`,
-      newAccessHash,
-      now + accessTtlSecs * 1000,
-      newRefreshHash,
-      now + refreshTtlSecs * 1000,
-      now,
-      session.machine_id
-    );
+    let revokedMachineId = null;
+    let outcome = null;
 
-    return { ok: true, machine_id: session.machine_id, access_token: newAccess, refresh_token: newRefresh };
+    this.ctx.storage.transactionSync(() => {
+      // Check reuse against BOTH historical rotated tokens AND prev_refresh_hash -> revoke ENTIRE family!
+      const histReuse = sql
+        .exec("SELECT machine_id FROM refresh_token_history WHERE token_hash = ?", hash)
+        .toArray();
+      const prevReuse =
+        histReuse.length > 0
+          ? histReuse
+          : sql.exec("SELECT machine_id FROM machine_sessions WHERE prev_refresh_hash = ?", hash).toArray();
+      if (prevReuse.length > 0) {
+        revokedMachineId = prevReuse[0].machine_id;
+        sql.exec("UPDATE machine_sessions SET revoked = 1 WHERE machine_id = ?", revokedMachineId);
+        outcome = { ok: false, error: "Refresh token reuse detected; machine session family revoked" };
+        return;
+      }
+
+      const rows = sql.exec("SELECT * FROM machine_sessions WHERE refresh_hash = ?", hash).toArray();
+      if (rows.length === 0) {
+        outcome = { ok: false, error: "Unknown refresh token" };
+        return;
+      }
+      const session = rows[0];
+      if (session.revoked || session.refresh_expires_at < now) {
+        outcome = { ok: false, error: "Machine session revoked or refresh token expired" };
+        return;
+      }
+
+      const updated = sql
+        .exec(
+          `UPDATE machine_sessions
+           SET access_hash = ?, access_expires_at = ?, prev_refresh_hash = refresh_hash,
+               refresh_hash = ?, refresh_expires_at = ?, last_used_at = ?
+           WHERE machine_id = ? AND refresh_hash = ? AND revoked = 0
+           RETURNING machine_id`,
+          newAccessHash,
+          now + accessTtlSecs * 1000,
+          newRefreshHash,
+          now + refreshTtlSecs * 1000,
+          now,
+          session.machine_id,
+          hash
+        )
+        .toArray();
+      if (updated.length !== 1) {
+        outcome = { ok: false, error: "Concurrent refresh conflict" };
+        return;
+      }
+
+      sql.exec(
+        "INSERT OR REPLACE INTO refresh_token_history (token_hash, machine_id, expires_at) VALUES (?, ?, ?)",
+        hash,
+        session.machine_id,
+        Math.max(Number(session.refresh_expires_at) || 0, now + refreshTtlSecs * 1000)
+      );
+
+      outcome = { ok: true, machine_id: session.machine_id, access_token: newAccess, refresh_token: newRefresh };
+    });
+
+    if (revokedMachineId) {
+      this.revokeMachine(revokedMachineId);
+    }
+    return outcome;
   }
 
   async verifyAccessToken(rawToken) {
@@ -380,8 +422,13 @@ export class McpfsAccount extends DurableObject {
 
   async setAppCredential(app, secretValue, allowedHosts = []) {
     if (!APP_SLUG_RE.test(String(app || ""))) throw new Error("Invalid app slug");
+    const hosts = Array.isArray(allowedHosts)
+      ? allowedHosts.map((h) => String(h || "").trim().toLowerCase()).filter(Boolean)
+      : [];
+    if (hosts.length === 0) {
+      throw new Error("allowedHosts must be a non-empty array of public hostnames");
+    }
     const ciphertext = await encryptSecret(secretValue, this.env.MCPFS_MASTER_KEY);
-    const hosts = Array.isArray(allowedHosts) ? allowedHosts.map((h) => String(h).toLowerCase()) : [];
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO vault_credentials (app, ciphertext, allowed_hosts_json, updated_at)
        VALUES (?, ?, ?, ?)`,
@@ -390,7 +437,7 @@ export class McpfsAccount extends DurableObject {
       JSON.stringify(hosts),
       Date.now()
     );
-    return { ok: true, app };
+    return { ok: true, app, allowed_hosts: hosts };
   }
 
   async getAppCredential(app) {
@@ -520,6 +567,7 @@ export class McpfsAccount extends DurableObject {
     this.ctx.storage.transactionSync(() => {
       sql.exec("DELETE FROM tool_catalog WHERE app = ?", cleanApp);
       sql.exec("DELETE FROM app_registry WHERE app = ?", cleanApp);
+      sql.exec("DELETE FROM vault_credentials WHERE app = ?", cleanApp);
     });
     const catalogVersion = this.#bumpCatalogVersion();
     this.#broadcastEvent(

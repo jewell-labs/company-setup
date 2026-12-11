@@ -645,7 +645,11 @@
               if (isRevoked) return;
               if (!window.confirm("Revoke machine " + m.machine_name + " (" + m.machine_id + ") immediately?")) return;
               try {
-                await apiFetch("/api/machines/" + encodeURIComponent(m.machine_id) + "/revoke", { method: "POST" });
+                await apiFetch("/api/machines/" + encodeURIComponent(m.machine_id) + "/revoke", {
+                  method: "POST",
+                  headers: Object.assign({ "Content-Type": "application/json" }, authHeaders()),
+                  body: "{}",
+                });
                 await refreshAll();
               } catch (err) {
                 window.alert("Failed to revoke machine: " + err.message);

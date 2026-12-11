@@ -63,6 +63,7 @@ export async function fetchBrokerHeaders({ forceRefresh = false } = {}) {
   const endpoint = forceRefresh ? "http://localhost/token/refresh" : "http://localhost/token";
   const resp = await fetch(endpoint, {
     method: forceRefresh ? "POST" : "GET",
+    headers: { "X-MCPFS-Broker": "1" },
     unix: socketPath,
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),

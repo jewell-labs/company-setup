@@ -132,6 +132,7 @@ async function fetchBrokerToken(cfg) {
     if (!statSync(cfg.brokerSocket).isSocket()) return "";
     const resp = await fetch("http://localhost/token", {
       unix: cfg.brokerSocket,
+      headers: { "X-MCPFS-Broker": "1" },
       redirect: "manual",
       signal: AbortSignal.timeout(400),
     });

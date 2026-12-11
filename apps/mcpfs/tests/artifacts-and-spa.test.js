@@ -177,9 +177,14 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
       "apps/temp-app/tools/ping.js": "export default async () => ({ pong: true });",
     };
 
+    const opHeaders = {
+      "X-Dev-Auth-Email": "alice@example.com",
+      "Content-Type": "application/json",
+    };
+
     const syncResp = await fetch(`${BASE_URL}/api/artifacts/sync`, {
       method: "POST",
-      headers: authHeaders,
+      headers: opHeaders,
       body: JSON.stringify({ snapshot, prune_missing: true }),
     });
     expect(syncResp.status).toBe(200);
@@ -234,7 +239,7 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
     const pruneResp = await (
       await fetch(`${BASE_URL}/api/artifacts/sync`, {
         method: "POST",
-        headers: authHeaders,
+        headers: opHeaders,
         body: JSON.stringify({ snapshot: prunedSnapshot, prune_missing: true }),
       })
     ).json();

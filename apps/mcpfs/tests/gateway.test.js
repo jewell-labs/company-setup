@@ -9,12 +9,14 @@ import {
   generatePrefixedId,
   isPrivateOrDisallowedHost,
   redactText,
+  redactValue,
   resolveSafeEndpoint,
   sanitizeUntrustedText,
   scoreLinearQuery,
   sha256Base64Url,
   timingSafeEqualStr,
 } from "../src/security.js";
+import { verifyCloudflareAccessJwt } from "../src/oauth.js";
 
 const APP_DIR = resolve(import.meta.dir, "..");
 const TEST_PORT = 18842;
@@ -100,6 +102,78 @@ describe("security primitives & invariants", () => {
     }
     // Short (<12 char) non-structural strings must not be over-redacted
     expect(redactText("short11chr!", pats)).toBe("short11chr!");
+
+    // Structured object redaction: keys, sensitive field names, and depth > 16 fail-closed
+    let deep = { leaf: registered[0] };
+    for (let i = 0; i < 20; i++) deep = { nested: deep };
+    const scrubbedObj = redactValue(
+      { [registered[0]]: "val", api_key: "opaque-upstream-secret", deep },
+      pats
+    );
+    expect(Object.keys(scrubbedObj)).toContain("[REDACTED]");
+    expect(scrubbedObj.api_key).toBe("[REDACTED]");
+    expect(JSON.stringify(scrubbedObj)).not.toContain(registered[0]);
+    expect(JSON.stringify(scrubbedObj)).toContain("[REDACTED_DEPTH_LIMIT]");
+  });
+
+  test("Cloudflare Access JWT RS256 cryptographic verification rejects forged/expired/wrong-aud tokens", async () => {
+    const kp = await crypto.subtle.generateKey(
+      { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+      true,
+      ["sign", "verify"]
+    );
+    const pubJwk = { ...(await crypto.subtle.exportKey("jwk", kp.publicKey)), kid: "test-kid-1", alg: "RS256" };
+    const b64u = (obj) => {
+      const bytes = obj instanceof Uint8Array ? obj : new TextEncoder().encode(JSON.stringify(obj));
+      let bin = "";
+      for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+      return btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+    };
+    async function signJwt(payload, kid = "test-kid-1") {
+      const head = b64u({ alg: "RS256", kid });
+      const body = b64u(payload);
+      const sig = await crypto.subtle.sign("RSASSA-PKCS1-v1_5", kp.privateKey, new TextEncoder().encode(`${head}.${body}`));
+      return `${head}.${body}.${b64u(new Uint8Array(sig))}`;
+    }
+
+    const now = Math.floor(Date.now() / 1000);
+    const goodJwt = await signJwt({
+      email: "alice@acme.example",
+      aud: ["aud-tag-123"],
+      iss: "https://acme.cloudflareaccess.com",
+      exp: now + 300,
+    });
+    const ok = await verifyCloudflareAccessJwt(goodJwt, {
+      teamDomain: "acme.cloudflareaccess.com",
+      expectedAud: "aud-tag-123",
+      jwksOverride: [pubJwk],
+    });
+    expect(ok.ok).toBe(true);
+    expect(ok.email).toBe("alice@acme.example");
+
+    // Wrong audience fails closed
+    const badAud = await verifyCloudflareAccessJwt(goodJwt, {
+      teamDomain: "acme.cloudflareaccess.com",
+      expectedAud: "wrong-aud",
+      jwksOverride: [pubJwk],
+    });
+    expect(badAud.ok).toBe(false);
+
+    // Tampered payload fails signature check
+    const parts = goodJwt.split(".");
+    const forgedPayload = b64u({
+      email: "admin@acme.example",
+      aud: ["aud-tag-123"],
+      iss: "https://acme.cloudflareaccess.com",
+      exp: now + 300,
+    });
+    const forged = await verifyCloudflareAccessJwt(`${parts[0]}.${forgedPayload}.${parts[2]}`, {
+      teamDomain: "acme.cloudflareaccess.com",
+      expectedAud: "aud-tag-123",
+      jwksOverride: [pubJwk],
+    });
+    expect(forged.ok).toBe(false);
+    expect(forged.reason).toBe("jwt_signature_invalid");
   });
 
   test("untrusted text sanitization (I12) & linear-time search (I4)", () => {
@@ -228,7 +302,14 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     expect(await spaFallback.text()).toContain("mcpfs Central Gateway");
   });
 
-  test("OAuth 2.1 enforces explicit ALLOWED_EMAILS (I14), PKCE, rotation, and reuse family revocation", async () => {
+  test("OAuth 2.1 enforces verified JWT (rejects spoofed Cf-Access-Authenticated-User-Email), ALLOWED_EMAILS (I14), PKCE, and multi-rotation reuse revocation", async () => {
+    // Raw spoofed Cf-Access-Authenticated-User-Email header without JWT MUST be rejected (401)
+    const spoofed = await fetch(
+      `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256`,
+      { headers: { "Cf-Access-Authenticated-User-Email": "alice@acme.example" } }
+    );
+    expect(spoofed.status).toBe(401);
+
     // Unlisted email rejected (403)
     const denied = await fetch(
       `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256`,
@@ -243,21 +324,30 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     );
     expect(badRedir.status).toBe(400);
 
-    // Happy-path PKCE login + rotation
+    // Happy-path PKCE login + DOUBLE rotation (R1 -> R2 -> R3)
     const tok1 = await doOAuthLogin("rotation-mac");
     expect(tok1.access_token.startsWith("mcpfs_at_")).toBe(true);
     expect(tok1.refresh_token.startsWith("mcpfs_rt_")).toBe(true);
 
-    const rotResp = await fetch(`${BASE_URL}/oauth/token`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: tok1.refresh_token }),
-    });
-    expect(rotResp.status).toBe(200);
-    const tok2 = await rotResp.json();
+    const tok2 = await (
+      await fetch(`${BASE_URL}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ grant_type: "refresh_token", refresh_token: tok1.refresh_token }),
+      })
+    ).json();
     expect(tok2.access_token).not.toBe(tok1.access_token);
 
-    // Reusing old refresh_token revokes the entire machine family!
+    const tok3 = await (
+      await fetch(`${BASE_URL}/oauth/token`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ grant_type: "refresh_token", refresh_token: tok2.refresh_token }),
+      })
+    ).json();
+    expect(tok3.access_token).not.toBe(tok2.access_token);
+
+    // Reusing OLD R1 even AFTER two rotations revokes the entire machine family via refresh_token_history!
     const reuseResp = await fetch(`${BASE_URL}/oauth/token`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -265,9 +355,9 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     });
     expect(reuseResp.status).toBe(400);
 
-    // Even the newer tok2 is now rejected with 401
+    // Even the newest tok3 is now rejected with 401
     const afterRevoke = await fetch(`${BASE_URL}/api/apps`, {
-      headers: { Authorization: `Bearer ${tok2.access_token}` },
+      headers: { Authorization: `Bearer ${tok3.access_token}` },
     });
     expect(afterRevoke.status).toBe(401);
   });
@@ -309,10 +399,33 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
       "run_code",
     ]);
 
-    // Intra-app collision rejected atomically
-    const dupSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+    const opHeaders = {
+      "X-Dev-Auth-Email": "alice@acme.example",
+      "Content-Type": "application/json",
+    };
+
+    // Machine Bearer tokens are strictly forbidden from mutating catalog or managing machines (403)
+    const machineSyncBlocked = await fetch(`${BASE_URL}/api/apps/sync`, {
       method: "POST",
       headers: authHeaders,
+      body: JSON.stringify({ app: "billing", tools: [] }),
+    });
+    expect(machineSyncBlocked.status).toBe(403);
+    const machineListBlocked = await fetch(`${BASE_URL}/api/machines`, { headers: authHeaders });
+    expect(machineListBlocked.status).toBe(403);
+
+    // Non-JSON text/plain CSRF POST rejected with 415
+    const csrfContentTypeBlocked = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: { "X-Dev-Auth-Email": "alice@acme.example", "Content-Type": "text/plain" },
+      body: JSON.stringify({ app: "billing", tools: [] }),
+    });
+    expect(csrfContentTypeBlocked.status).toBe(415);
+
+    // Intra-app collision rejected atomically (operator authorized)
+    const dupSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: opHeaders,
       body: JSON.stringify({
         app: "billing",
         tools: [
@@ -323,10 +436,10 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     });
     expect(dupSync.status).toBe(400);
 
-    // Valid child-app sync with bundled-ts tool
+    // Valid child-app sync with bundled-ts tool (operator authorized)
     const okSync = await fetch(`${BASE_URL}/api/apps/sync`, {
       method: "POST",
-      headers: authHeaders,
+      headers: opHeaders,
       body: JSON.stringify({
         app: "billing",
         tools: [
@@ -344,6 +457,16 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
       }),
     });
     expect(okSync.status).toBe(200);
+
+    // Cross-origin WebSocket upgrade rejected with 403 (CSWSH protection)
+    const badWs = await fetch(`${BASE_URL}/api/events`, {
+      headers: {
+        Authorization: `Bearer ${session.access_token}`,
+        Upgrade: "websocket",
+        Origin: "https://evil.example.com",
+      },
+    });
+    expect(badWs.status).toBe(403);
 
     // Connect Hibernatable WebSocket to observe live call stream + ping/pong
     const ws = new WebSocket(`ws://127.0.0.1:${TEST_PORT}/api/events`, {
@@ -454,7 +577,8 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     // 6. 1-click machine revocation closes WS with 4401 and rejects subsequent requests with 401
     const revokeResp = await fetch(`${BASE_URL}/api/machines/${session.machine_id}/revoke`, {
       method: "POST",
-      headers: { "X-Dev-Auth-Email": "alice@acme.example" },
+      headers: { "X-Dev-Auth-Email": "alice@acme.example", "Content-Type": "application/json" },
+      body: "{}",
     });
     expect(revokeResp.status).toBe(200);
     await Bun.sleep(150);

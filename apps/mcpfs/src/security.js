@@ -380,14 +380,23 @@ export function redactText(input, registeredPatterns = []) {
   return out;
 }
 
+const SENSITIVE_KEY_RE =
+  /^(?:authorization|password|passwd|secret|api_?key|access_?token|refresh_?token|client_?secret|private_?key|token)$/i;
+
 export function redactValue(value, registeredPatterns = [], depth = 0) {
-  if (depth > 16 || value === null || value === undefined) return value;
+  if (value === null || value === undefined) return value;
+  if (depth > 16) return "[REDACTED_DEPTH_LIMIT]";
   if (typeof value === "string") return redactText(value, registeredPatterns);
   if (Array.isArray(value)) return value.map((item) => redactValue(item, registeredPatterns, depth + 1));
   if (typeof value === "object") {
     const out = {};
     for (const [k, v] of Object.entries(value)) {
-      out[k] = redactValue(v, registeredPatterns, depth + 1);
+      const safeKey = redactText(k, registeredPatterns);
+      if (SENSITIVE_KEY_RE.test(k) && typeof v === "string" && v.length >= 4) {
+        out[safeKey] = "[REDACTED]";
+      } else {
+        out[safeKey] = redactValue(v, registeredPatterns, depth + 1);
+      }
     }
     return out;
   }

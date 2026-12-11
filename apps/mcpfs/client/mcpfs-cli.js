@@ -410,7 +410,12 @@ async function cmdLogout() {
 
   if (isSocketPath(socketPath)) {
     try {
-      await fetch("http://localhost/shutdown", { method: "POST", unix: socketPath, signal: AbortSignal.timeout(1000) });
+      await fetch("http://localhost/shutdown", {
+        method: "POST",
+        headers: { "X-MCPFS-Broker": "1" },
+        unix: socketPath,
+        signal: AbortSignal.timeout(1000),
+      });
     } catch {}
   }
 
@@ -479,9 +484,12 @@ async function cmdSyncApp(flags) {
 
   const { gateway, headers } = await fetchBrokerHeaders({ forceRefresh: false });
   const origin = flags.gateway ? resolveGatewayOrigin(flags.gateway) : gateway;
+  const syncHeaders = { "Content-Type": "application/json", ...headers };
+  const adminToken = String(process.env.MCPFS_ADMIN_TOKEN || "").trim();
+  if (adminToken) syncHeaders["X-MCPFS-Admin-Token"] = adminToken;
   const resp = await fetch(`${origin}/api/apps/sync`, {
     method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
+    headers: syncHeaders,
     body: JSON.stringify(staged),
     redirect: "manual",
     signal: AbortSignal.timeout(15_000),

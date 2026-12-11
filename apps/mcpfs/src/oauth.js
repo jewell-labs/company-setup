@@ -2,19 +2,24 @@
  * OAuth 2.1 Authorization Server (PKCE S256 + strict refresh-token rotation).
  *
  * Authentication model:
- *   - 1-time manual browser login per machine behind Cloudflare Access
- *     (`Cf-Access-Authenticated-User-Email`), checked against explicit
- *     `env.ALLOWED_EMAILS` (THREAT-MODEL.md I14 — never domain-only matching).
+ *   - 1-time manual browser login per machine behind Cloudflare Access:
+ *     cryptographically verifies `Cf-Access-Jwt-Assertion` (RS256 via team JWKS
+ *     at `https://<CF_ACCESS_TEAM_DOMAIN>/cdn-cgi/access/certs`, validating `aud`,
+ *     `iss`, `exp`, `nbf`), extracts `email` ONLY from the verified JWT payload,
+ *     and checks explicit `env.ALLOWED_EMAILS` (THREAT-MODEL.md I14).
+ *   - NEVER trusts raw `Cf-Access-Authenticated-User-Email` without a verified JWT.
  *   - Local dev tests may supply `X-Dev-Auth-Email` ONLY when
  *     `env.ALLOW_DEV_OAUTH_BYPASS === "true"` (never set in production wrangler.jsonc).
- *   - Redirect URIs are strictly limited to loopback `http://127.0.0.1:<port>/callback`
- *     (RFC 8252 native CLI loopback) to prevent open-redirect code theft.
+ *   - Redirect URIs are strictly limited to loopback `http://127.0.0.1:<port>/callback`.
  *   - Refresh-token rotation immediately revokes the entire token family on reuse.
  */
 
 import { readBoundedBodyText, sanitizeUntrustedText, sha256Base64Url, timingSafeEqualStr } from "./security.js";
 
 const MAX_OAUTH_BODY_BYTES = 16 * 1024;
+const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
+const TEAM_DOMAIN_RE = /^[a-z0-9][a-z0-9.-]{1,126}\.cloudflareaccess\.com$/i;
+const jwksCache = new Map(); // teamDomain -> { keys, fetchedAt }
 
 export function parseAllowedEmails(env) {
   return String(env?.ALLOWED_EMAILS || "")
@@ -23,24 +28,167 @@ export function parseAllowedEmails(env) {
     .filter(Boolean);
 }
 
-export function resolveAuthenticatedOperatorEmail(request, env) {
-  const cfEmail = (request.headers.get("cf-access-authenticated-user-email") || "").trim().toLowerCase();
-  const devEmail =
-    env?.ALLOW_DEV_OAUTH_BYPASS === "true"
-      ? (request.headers.get("x-dev-auth-email") || "").trim().toLowerCase()
-      : "";
-  const email = cfEmail || devEmail;
-  if (!email) return { ok: false, email: "", reason: "unauthenticated" };
+function base64UrlToBytes(b64u) {
+  const norm = String(b64u || "").replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.length % 4 === 0 ? "" : "=".repeat(4 - (norm.length % 4));
+  const bin = atob(norm + pad);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
+}
 
+function decodeJwtJsonPart(part) {
+  const bytes = base64UrlToBytes(part);
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+async function fetchTeamJwks(teamDomain, forceRefresh = false) {
+  const domain = String(teamDomain || "").trim().toLowerCase();
+  if (!TEAM_DOMAIN_RE.test(domain)) {
+    throw new Error("Invalid CF_ACCESS_TEAM_DOMAIN");
+  }
+  const cached = jwksCache.get(domain);
+  if (!forceRefresh && cached && Date.now() - cached.fetchedAt < JWKS_CACHE_TTL_MS) {
+    return cached.keys;
+  }
+  const resp = await fetch(`https://${domain}/cdn-cgi/access/certs`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    redirect: "manual",
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!resp.ok) {
+    throw new Error(`Failed to fetch Cloudflare Access certs (HTTP ${resp.status})`);
+  }
+  const raw = await readBoundedBodyText(resp, 64 * 1024);
+  const parsed = JSON.parse(raw);
+  const keys = Array.isArray(parsed?.keys) ? parsed.keys : [];
+  jwksCache.set(domain, { keys, fetchedAt: Date.now() });
+  return keys;
+}
+
+/**
+ * Cryptographically verify a Cloudflare Access JWT (`Cf-Access-Jwt-Assertion`) using RS256.
+ * Accepts an optional `jwksOverride` array for offline deterministic unit testing.
+ */
+export async function verifyCloudflareAccessJwt(token, { teamDomain, expectedAud, jwksOverride = null } = {}) {
+  const raw = String(token || "").trim();
+  const parts = raw.split(".");
+  if (parts.length !== 3) return { ok: false, reason: "malformed_jwt" };
+
+  let header;
+  let payload;
+  let signature;
+  try {
+    header = decodeJwtJsonPart(parts[0]);
+    payload = decodeJwtJsonPart(parts[1]);
+    signature = base64UrlToBytes(parts[2]);
+  } catch {
+    return { ok: false, reason: "malformed_jwt" };
+  }
+
+  if (header?.alg !== "RS256" || !header?.kid) {
+    return { ok: false, reason: "unsupported_jwt_alg" };
+  }
+
+  const cleanDomain = String(teamDomain || "").trim().toLowerCase();
+  const cleanAud = String(expectedAud || "").trim();
+  if (!TEAM_DOMAIN_RE.test(cleanDomain) || !cleanAud) {
+    return { ok: false, reason: "access_config_missing" };
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  if (!Number.isFinite(Number(payload?.exp)) || Number(payload.exp) <= nowSec) {
+    return { ok: false, reason: "jwt_expired" };
+  }
+  if (payload?.nbf !== undefined && Number(payload.nbf) > nowSec + 30) {
+    return { ok: false, reason: "jwt_not_yet_valid" };
+  }
+  if (!timingSafeEqualStr(String(payload?.iss || "").toLowerCase(), `https://${cleanDomain}`)) {
+    return { ok: false, reason: "jwt_issuer_mismatch" };
+  }
+
+  const audList = Array.isArray(payload?.aud) ? payload.aud : [payload?.aud];
+  if (!audList.some((a) => timingSafeEqualStr(String(a || ""), cleanAud))) {
+    return { ok: false, reason: "jwt_audience_mismatch" };
+  }
+
+  let keys = Array.isArray(jwksOverride) ? jwksOverride : await fetchTeamJwks(cleanDomain, false);
+  let jwk = keys.find((k) => k?.kid === header.kid && k?.kty === "RSA");
+  if (!jwk && !jwksOverride) {
+    keys = await fetchTeamJwks(cleanDomain, true);
+    jwk = keys.find((k) => k?.kid === header.kid && k?.kty === "RSA");
+  }
+  if (!jwk) {
+    return { ok: false, reason: "jwt_key_not_found" };
+  }
+
+  const cryptoKey = await crypto.subtle.importKey(
+    "jwk",
+    jwk,
+    { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+    false,
+    ["verify"]
+  );
+  const signingInput = new TextEncoder().encode(`${parts[0]}.${parts[1]}`);
+  const validSig = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", cryptoKey, signature, signingInput);
+  if (!validSig) {
+    return { ok: false, reason: "jwt_signature_invalid" };
+  }
+
+  const email = String(payload?.email || "").trim().toLowerCase();
+  if (!email || !email.includes("@")) {
+    return { ok: false, reason: "jwt_missing_email" };
+  }
+  return { ok: true, email, payload };
+}
+
+function extractAccessJwt(request) {
+  const hdr = (request.headers.get("cf-access-jwt-assertion") || "").trim();
+  if (hdr) return hdr;
+  const cookie = request.headers.get("cookie") || "";
+  const m = cookie.match(/(?:^|;\s*)CF_Authorization=([^;]+)/);
+  return m ? decodeURIComponent(m[1].trim()) : "";
+}
+
+export async function resolveAuthenticatedOperatorEmail(request, env) {
   const allowed = parseAllowedEmails(env);
   if (allowed.length === 0) {
-    return { ok: false, email, reason: "allowed_emails_unconfigured" };
+    return { ok: false, email: "", reason: "allowed_emails_unconfigured", authMethod: null };
   }
-  const matched = allowed.some((a) => timingSafeEqualStr(a, email));
-  if (!matched) {
-    return { ok: false, email, reason: "email_not_allowlisted" };
+
+  // 1. Cryptographically verified Cloudflare Access JWT (NEVER trust raw Cf-Access-Authenticated-User-Email header)
+  const accessJwt = extractAccessJwt(request);
+  if (accessJwt) {
+    try {
+      const verified = await verifyCloudflareAccessJwt(accessJwt, {
+        teamDomain: env?.CF_ACCESS_TEAM_DOMAIN,
+        expectedAud: env?.CF_ACCESS_AUD,
+      });
+      if (!verified.ok) {
+        return { ok: false, email: "", reason: verified.reason, authMethod: null };
+      }
+      if (!allowed.some((a) => timingSafeEqualStr(a, verified.email))) {
+        return { ok: false, email: verified.email, reason: "email_not_allowlisted", authMethod: null };
+      }
+      return { ok: true, email: verified.email, reason: "ok", authMethod: "access_cookie" };
+    } catch {
+      return { ok: false, email: "", reason: "jwt_verify_error", authMethod: null };
+    }
   }
-  return { ok: true, email, reason: "ok" };
+
+  // 2. Explicit local dev bypass ONLY when env.ALLOW_DEV_OAUTH_BYPASS === "true"
+  if (env?.ALLOW_DEV_OAUTH_BYPASS === "true") {
+    const devEmail = (request.headers.get("x-dev-auth-email") || "").trim().toLowerCase();
+    if (devEmail) {
+      if (!allowed.some((a) => timingSafeEqualStr(a, devEmail))) {
+        return { ok: false, email: devEmail, reason: "email_not_allowlisted", authMethod: null };
+      }
+      return { ok: true, email: devEmail, reason: "ok", authMethod: "dev_bypass" };
+    }
+  }
+
+  return { ok: false, email: "", reason: "unauthenticated", authMethod: null };
 }
 
 function isAllowedLoopbackRedirect(rawUri) {
@@ -97,14 +245,14 @@ export function handleOAuthMetadata(request, requestId) {
 }
 
 export async function handleOAuthAuthorize(request, env, stub, requestId) {
-  const auth = resolveAuthenticatedOperatorEmail(request, env);
+  const auth = await resolveAuthenticatedOperatorEmail(request, env);
   if (!auth.ok) {
     return oauthError(
       requestId,
       "access_denied",
       auth.reason === "allowed_emails_unconfigured"
         ? "Server ALLOWED_EMAILS is not configured (fail-closed)"
-        : "Operator email is not authenticated or not in ALLOWED_EMAILS",
+        : "Operator identity is not verified via Cloudflare Access JWT or not in ALLOWED_EMAILS",
       auth.reason === "unauthenticated" ? 401 : 403
     );
   }

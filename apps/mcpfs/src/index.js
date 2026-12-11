@@ -32,6 +32,7 @@ import {
   redactValue,
   resolveSafeEndpoint,
   sanitizeUntrustedText,
+  timingSafeEqualStr,
 } from "./security.js";
 
 export { McpfsAccount } from "./account-do.js";
@@ -113,7 +114,21 @@ function jsonResponse(requestId, payload, status = 200, extraHeaders = {}) {
 }
 
 async function authenticateRequest(request, env, stub) {
-  // 1. Machine OAuth 2.1 Bearer access token
+  // 1. Explicit non-cookie admin token for headless CI / operator CLI (`X-MCPFS-Admin-Token`)
+  const configuredAdmin = String(env?.MCPFS_ADMIN_TOKEN || "").trim();
+  const providedAdmin = (request.headers.get("x-mcpfs-admin-token") || "").trim();
+  if (configuredAdmin && providedAdmin && timingSafeEqualStr(providedAdmin, configuredAdmin)) {
+    return {
+      ok: true,
+      kind: "operator",
+      authMethod: "admin_token",
+      machine_id: "operator-cli",
+      machine_name: "operator-cli",
+      email: "operator-cli",
+    };
+  }
+
+  // 2. Machine OAuth 2.1 Bearer access token
   const authHdr = request.headers.get("authorization") || "";
   if (authHdr.toLowerCase().startsWith("bearer ")) {
     const token = authHdr.slice(7).trim();
@@ -122,6 +137,7 @@ async function authenticateRequest(request, env, stub) {
       return {
         ok: true,
         kind: "machine",
+        authMethod: "bearer",
         machine_id: session.machine_id,
         machine_name: session.machine_name,
         email: session.email,
@@ -130,12 +146,13 @@ async function authenticateRequest(request, env, stub) {
     return { ok: false, status: 401, error: "Invalid, expired, or revoked Bearer access token" };
   }
 
-  // 2. Cloudflare Access authenticated operator (for browser dashboard / admin APIs)
-  const op = resolveAuthenticatedOperatorEmail(request, env);
+  // 3. Cryptographically verified Cloudflare Access operator JWT (browser dashboard / admin APIs)
+  const op = await resolveAuthenticatedOperatorEmail(request, env);
   if (op.ok) {
     return {
       ok: true,
       kind: "operator",
+      authMethod: op.authMethod || "access_cookie",
       machine_id: "web-dashboard",
       machine_name: "web-dashboard",
       email: op.email,
@@ -143,6 +160,32 @@ async function authenticateRequest(request, env, stub) {
   }
 
   return { ok: false, status: 401, error: "Authentication required" };
+}
+
+/**
+ * Enforce operator authorization + CSRF/Content-Type controls for state-changing API routes.
+ */
+function enforceCsrfAndContentType(request, principal, url, { requireJson = false } = {}) {
+  if (requireJson) {
+    const ct = (request.headers.get("content-type") || "").toLowerCase();
+    if (!ct.startsWith("application/json")) {
+      return { ok: false, status: 415, error: "Content-Type must be application/json" };
+    }
+  }
+  if (principal.authMethod === "access_cookie") {
+    const origin = request.headers.get("origin");
+    if (origin && origin !== url.origin) {
+      return { ok: false, status: 403, error: "Cross-origin request rejected" };
+    }
+    const fetchSite = (request.headers.get("sec-fetch-site") || "").toLowerCase();
+    if (fetchSite && fetchSite !== "same-origin" && fetchSite !== "none") {
+      return { ok: false, status: 403, error: "Cross-site request rejected" };
+    }
+    if (!origin && !fetchSite) {
+      return { ok: false, status: 403, error: "Missing Origin/Sec-Fetch-Site on browser session mutation" };
+    }
+  }
+  return { ok: true };
 }
 
 function extractCallerMeta(request, principal, requestId) {
@@ -205,7 +248,7 @@ async function executeRegisteredTool({ env, stub, fullName, args, caller, depth 
       });
     } else {
       const cred = await stub.getAppCredential(toolDef.app);
-      const safeUrl = resolveSafeEndpoint(toolDef.endpoint_url, cred?.allowedHosts || null);
+      let safeUrl;
       const headers = {
         "Content-Type": "application/json",
         Accept: "application/json",
@@ -213,7 +256,18 @@ async function executeRegisteredTool({ env, stub, fullName, args, caller, depth 
         "X-MCPFS-Machine": caller.machine_id,
         "X-MCPFS-Worker": caller.worker_id,
       };
-      if (cred?.token) headers.Authorization = `Bearer ${cred.token}`;
+      if (cred?.token) {
+        // Fail-closed: NEVER attach decrypted vault credentials without an explicit non-empty allowedHosts list
+        if (!Array.isArray(cred.allowedHosts) || cred.allowedHosts.length === 0) {
+          const err = new Error(`Vault credential for app '${toolDef.app}' lacks explicit allowedHosts (fail-closed)`);
+          err.errorClass = "policy_denied";
+          throw err;
+        }
+        safeUrl = resolveSafeEndpoint(toolDef.endpoint_url, cred.allowedHosts);
+        headers.Authorization = `Bearer ${cred.token}`;
+      } else {
+        safeUrl = resolveSafeEndpoint(toolDef.endpoint_url, null);
+      }
 
       const resp = await fetch(safeUrl.href, {
         method: "POST",
@@ -355,7 +409,7 @@ async function handleMcpPost(request, env, stub, principal, requestId) {
           redactionPatterns,
         });
         return ok({
-          content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
+          content: [{ type: "text", text: redactText(JSON.stringify(data, null, 2), redactionPatterns) }],
           structuredContent: data,
           isError: false,
         });
@@ -403,7 +457,7 @@ async function handleMcpPost(request, env, stub, principal, requestId) {
         },
       ]);
       return ok({
-        content: [{ type: "text", text: JSON.stringify(outcome, null, 2) }],
+        content: [{ type: "text", text: redactText(JSON.stringify(outcome, null, 2), redactionPatterns) }],
         structuredContent: outcome,
         isError: !outcome.ok,
       });
@@ -472,6 +526,14 @@ export default {
           if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") {
             return jsonResponse(requestId, { error: "WebSocket upgrade required" }, 426);
           }
+          // CSWSH protection: validate Origin on browser / cookie-authenticated WebSocket upgrades
+          const wsOrigin = request.headers.get("origin");
+          if (wsOrigin && wsOrigin !== url.origin) {
+            return jsonResponse(requestId, { error: "Cross-origin WebSocket rejected" }, 403);
+          }
+          if (principal.authMethod === "access_cookie" && wsOrigin !== url.origin) {
+            return jsonResponse(requestId, { error: "Origin header required for browser WebSocket" }, 403);
+          }
           const wsUrl = new URL(request.url);
           wsUrl.pathname = "/events";
           const wsHeaders = new Headers(request.headers);
@@ -480,6 +542,8 @@ export default {
         }
 
         if (url.pathname === "/api/telemetry/batch" && request.method === "POST") {
+          const check = enforceCsrfAndContentType(request, principal, url, { requireJson: true });
+          if (!check.ok) return jsonResponse(requestId, { error: check.error }, check.status);
           let raw;
           try { raw = await readBoundedBodyText(request, 128 * 1024); } catch (e) {
             return jsonResponse(requestId, { error: "Payload too large" }, e?.status || 413);
@@ -496,6 +560,11 @@ export default {
         }
 
         if (url.pathname === "/api/apps/sync" && request.method === "POST") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to sync apps" }, 403);
+          }
+          const check = enforceCsrfAndContentType(request, principal, url, { requireJson: true });
+          if (!check.ok) return jsonResponse(requestId, { error: check.error }, check.status);
           let raw;
           try { raw = await readBoundedBodyText(request, 512 * 1024); } catch (e) {
             return jsonResponse(requestId, { error: "Payload too large" }, e?.status || 413);
@@ -518,6 +587,11 @@ export default {
 
         const delAppMatch = url.pathname.match(/^\/api\/apps\/([a-z0-9][a-z0-9-]{0,47})$/);
         if (delAppMatch && request.method === "DELETE") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to delete apps" }, 403);
+          }
+          const check = enforceCsrfAndContentType(request, principal, url, { requireJson: false });
+          if (!check.ok) return jsonResponse(requestId, { error: check.error }, check.status);
           const res = await stub.deleteApp(delAppMatch[1]);
           logJson("info", requestId, service, "Deleted child app from catalog", { app: delAppMatch[1] });
           return jsonResponse(requestId, res, res.ok ? 200 : 400);
@@ -535,16 +609,22 @@ export default {
         }
 
         if (url.pathname === "/api/artifacts/sync" && request.method === "POST") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to reconcile catalog" }, 403);
+          }
+          const check = enforceCsrfAndContentType(request, principal, url, { requireJson: true });
+          if (!check.ok) return jsonResponse(requestId, { error: check.error }, check.status);
           let raw;
           try { raw = await readBoundedBodyText(request, 1024 * 1024); } catch (e) {
             return jsonResponse(requestId, { error: "Payload too large" }, e?.status || 413);
           }
           let body;
           try { body = JSON.parse(raw); } catch { return jsonResponse(requestId, { error: "Invalid JSON" }, 400); }
+          const pinnedRepo = String(env?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
           const snapshot =
             body?.snapshot && typeof body.snapshot === "object"
               ? body.snapshot
-              : await loadSnapshotFromBinding(env.ARTIFACTS, body?.repo || "mcpfs-catalog", body?.ref || "main");
+              : await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, body?.ref || "main");
           if (!snapshot) {
             return jsonResponse(requestId, { error: "No catalog snapshot provided and ARTIFACTS binding unavailable" }, 400);
           }
@@ -579,11 +659,19 @@ export default {
         }
 
         if (url.pathname === "/api/machines" && request.method === "GET") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to list machines" }, 403);
+          }
           return jsonResponse(requestId, { machines: await stub.listMachines() });
         }
 
         const revokeMatch = url.pathname.match(/^\/api\/machines\/([A-Za-z0-9_-]+)\/revoke$/);
         if (revokeMatch && request.method === "POST") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to revoke machines" }, 403);
+          }
+          const check = enforceCsrfAndContentType(request, principal, url, { requireJson: true });
+          if (!check.ok) return jsonResponse(requestId, { error: check.error }, check.status);
           const res = await stub.revokeMachine(revokeMatch[1]);
           logJson("info", requestId, service, "Revoked machine session", { machineId: revokeMatch[1] });
           return jsonResponse(requestId, res);

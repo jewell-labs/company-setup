@@ -20,6 +20,9 @@
     "APP_COMMIT": "dev",
     "COMPANY_DOMAIN": "acme.example",
     "ALLOWED_EMAILS": "",
+    "CF_ACCESS_TEAM_DOMAIN": "",
+    "CF_ACCESS_AUD": "",
+    "ARTIFACTS_CATALOG_REPO": "mcpfs-catalog",
     "ACCESS_TOKEN_TTL_SECS": "900",
     "REFRESH_TOKEN_TTL_SECS": "2592000"
   },

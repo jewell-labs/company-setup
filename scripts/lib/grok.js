@@ -5,17 +5,24 @@
 
 import {
   chmodSync,
+  closeSync,
+  constants as fsConstants,
   copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
+  unlinkSync,
   writeFileSync,
+  writeSync,
 } from "node:fs";
-import { dirname, join } from "node:path";
+import { randomBytes } from "node:crypto";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import {
   SCRIPT_DIR,
   WORK_DIR,
@@ -144,6 +151,82 @@ export async function checkSecurityAuditSkillLatest(targetHome) {
   }
 }
 
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err?.code === "ENOENT") return null;
+    throw err;
+  }
+}
+
+/**
+ * Reject any symlink (including dangling symlinks) along every component from `rootDir`
+ * down to `targetPath` (THREAT-MODEL.md I13 / CWE-59).
+ */
+function assertNoSymlinkPath(rootDir, targetPath) {
+  const rootAbs = resolve(rootDir);
+  const targetAbs = resolve(targetPath);
+  const rel = relative(rootAbs, targetAbs);
+  if (!rel || rel.startsWith("..") || rel.startsWith(sep)) {
+    die(`Refusing path outside target home (${rootAbs}): ${targetAbs}`);
+  }
+  let cur = rootAbs;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, part);
+    const lst = lstatOrNull(cur);
+    if (lst && lst.isSymbolicLink()) {
+      die(`Refusing symlinked path component under ${rootAbs}: ${cur}`);
+    }
+  }
+}
+
+function ensureSafeDir(rootDir, dirPath, mode = null) {
+  assertNoSymlinkPath(rootDir, dirPath);
+  const rootAbs = resolve(rootDir);
+  const rel = relative(rootAbs, resolve(dirPath));
+  let cur = rootAbs;
+  for (const part of rel.split(sep).filter(Boolean)) {
+    cur = join(cur, part);
+    const lst = lstatOrNull(cur);
+    if (!lst) {
+      mkdirSync(cur, mode ? { mode } : undefined);
+    } else if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      die(`Refusing non-directory or symlinked path: ${cur}`);
+    }
+  }
+  if (mode !== null) {
+    assertNoSymlinkPath(rootDir, dirPath);
+    chmodSync(dirPath, mode);
+  }
+}
+
+function writeFileAtomicNoFollow(rootDir, dstPath, contentBuf, mode) {
+  ensureSafeDir(rootDir, dirname(dstPath));
+  assertNoSymlinkPath(rootDir, dstPath);
+  const existing = lstatOrNull(dstPath);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
+    die(`Refusing to overwrite symlink or non-regular file: ${dstPath}`);
+  }
+  const tmpPath = join(dirname(dstPath), `.tmp.${process.pid}.${randomBytes(8).toString("hex")}`);
+  const flags =
+    fsConstants.O_WRONLY |
+    fsConstants.O_CREAT |
+    fsConstants.O_EXCL |
+    (fsConstants.O_NOFOLLOW || 0);
+  const fd = openSync(tmpPath, flags, mode);
+  try {
+    writeSync(fd, contentBuf);
+    closeSync(fd);
+  } catch (err) {
+    try { closeSync(fd); } catch {}
+    try { unlinkSync(tmpPath); } catch {}
+    throw err;
+  }
+  chmodSync(tmpPath, mode);
+  renameSync(tmpPath, dstPath);
+}
+
 export async function installGrokConfig(targetHome, cfg) {
   const grokDir = join(targetHome, ".grok");
   const mcpDir = join(grokDir, "mcp");
@@ -154,12 +237,8 @@ export async function installGrokConfig(targetHome, cfg) {
 
   section(`Installing deterministic Grok Build & canonical .agents config (${grokDir}, ${agentsRoot})`);
 
-  // Enforce non-symlinked 0700 ~/.agents/mcpfs/ directory before installing client files (THREAT-MODEL.md I13)
-  if (existsSync(mcpfsDir) && lstatSync(mcpfsDir).isSymbolicLink()) {
-    die(`Refusing symlinked mcpfs directory: ${mcpfsDir}`);
-  }
-  mkdirSync(mcpfsDir, { recursive: true, mode: 0o700 });
-  chmodSync(mcpfsDir, 0o700);
+  // Enforce non-symlinked ancestors + 0700 ~/.agents/mcpfs/ directory before installing client files (THREAT-MODEL.md I13)
+  ensureSafeDir(targetHome, mcpfsDir, 0o700);
 
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
@@ -193,17 +272,14 @@ export async function installGrokConfig(targetHome, cfg) {
       .replaceAll("__APEX__", apex)
       .replaceAll("__MCPFS_SUBDOMAIN__", mcpfsSubdomain);
 
-  // Fetch & install all declarative assets first so ~/.agents/mcpfs/headers-helper.js exists before config.toml rendering
+  // Fetch & install all declarative assets first via atomic O_NOFOLLOW writes so ~/.agents/mcpfs/headers-helper.js exists before config.toml rendering
   for (const [relPath, dstPath, mode, shouldRender] of assets) {
     const tmpPath = join(WORK_DIR, "grok-assets", relPath);
     if (!(await fetchAsset(relPath, tmpPath, cfg.repo, cfg.ref))) die(`Failed to fetch ${relPath}`);
-    mkdirSync(dirname(dstPath), { recursive: true });
-    if (shouldRender) {
-      writeFileSync(dstPath, renderTemplate(readFileSync(tmpPath, "utf8")), "utf8");
-    } else {
-      copyFileSync(tmpPath, dstPath);
-    }
-    chmodSync(dstPath, mode);
+    const payload = shouldRender
+      ? Buffer.from(renderTemplate(readFileSync(tmpPath, "utf8")), "utf8")
+      : readFileSync(tmpPath);
+    writeFileAtomicNoFollow(targetHome, dstPath, payload, mode);
   }
 
   // Fetch and render ~/.grok/config.toml (with backup on diff)
@@ -220,16 +296,16 @@ export async function installGrokConfig(targetHome, cfg) {
       "$1enabled = true"
     );
   }
-  mkdirSync(grokDir, { recursive: true });
+  ensureSafeDir(targetHome, grokDir);
   const dstCfg = join(grokDir, "config.toml");
+  assertNoSymlinkPath(targetHome, dstCfg);
   if (existsSync(dstCfg) && readFileSync(dstCfg, "utf8") !== rendered) {
     const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
     const bak = `${dstCfg}.bak-${ts}`;
     copyFileSync(dstCfg, bak);
     say(`Backed up existing ${dstCfg} to ${bak}`);
   }
-  writeFileSync(dstCfg, rendered, "utf8");
-  chmodSync(dstCfg, 0o600);
+  writeFileAtomicNoFollow(targetHome, dstCfg, Buffer.from(rendered, "utf8"), 0o600);
 
   // Record checkout metadata & install repo pre-commit hook when running from a checkout
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, ".git"))) {

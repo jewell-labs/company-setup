@@ -169,6 +169,7 @@ describe("local mcpfs auth broker, headers-helper, stdio-shim & sync-app CLI", (
     try {
       await fetch("http://localhost/shutdown", {
         method: "POST",
+        headers: { "X-MCPFS-Broker": "1" },
         unix: socketPath,
         signal: AbortSignal.timeout(1000),
       });
@@ -210,8 +211,16 @@ describe("local mcpfs auth broker, headers-helper, stdio-shim & sync-app CLI", (
     expect(statSync(socketPath).mode & 0o777).toBe(0o600);
     expect(statSync(join(mcpfsDir, "oauth.json")).mode & 0o777).toBe(0o600);
 
-    // Direct broker GET /token never exposes refresh_token
-    const tokResp = await fetch("http://localhost/token", { unix: socketPath });
+    // Direct broker GET /token requires X-MCPFS-Broker: 1 and Host: localhost, and never exposes refresh_token
+    const forbiddenResp = await fetch("http://127.0.0.1:8000/token", { unix: socketPath });
+    expect(forbiddenResp.status).toBe(403);
+    const noHdrResp = await fetch("http://localhost/token", { unix: socketPath });
+    expect(noHdrResp.status).toBe(403);
+
+    const tokResp = await fetch("http://localhost/token", {
+      unix: socketPath,
+      headers: { "X-MCPFS-Broker": "1" },
+    });
     expect(tokResp.status).toBe(200);
     const tokJson = await tokResp.json();
     expect(tokJson.access_token).toBe("mcpfs_at_gen_2");
