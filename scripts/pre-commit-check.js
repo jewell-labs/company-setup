@@ -24,7 +24,7 @@ function emit(type, data = {}) {
 }
 
 function sh(cmd) {
-  const r = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
+  const r = Bun.spawnSync(cmd, { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" });
   return {
     ok: r.exitCode === 0,
     stdout: new TextDecoder().decode(r.stdout || new Uint8Array()),
@@ -214,7 +214,8 @@ function main() {
   const violations = [];
 
   for (const file of files) {
-    if (mode === "all" && !existsSync(file)) continue;
+    const absPath = join(REPO_ROOT, file);
+    if (mode === "all" && !existsSync(absPath)) continue;
     const base = basename(file);
     if (FORBIDDEN_FILENAMES.has(base) || base.startsWith(".env.") || FORBIDDEN_EXTS.some((ext) => base.endsWith(ext))) {
       const v = { file, line: 0, rule: "forbidden-secret-file", category: "secret", message: `Forbidden local/secret file: ${file}` };
@@ -243,7 +244,7 @@ function main() {
         }
         text = blob.stdout;
       } else {
-        text = readFileSync(file, "utf8");
+        text = readFileSync(absPath, "utf8");
       }
     } catch (err) {
       if (mode === "all" && err?.code === "EISDIR") continue;

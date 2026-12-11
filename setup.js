@@ -55,8 +55,14 @@ async function loadConfig(repoOverride, refOverride) {
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, "config.toml"))) {
     rawText = readFileSync(join(SCRIPT_DIR, "config.toml"), "utf8");
   } else {
-    const repo = repoOverride || process.env.COMPANY_SETUP_REPO || "your-org/company-setup";
-    const ref = refOverride || process.env.COMPANY_SETUP_REF || "main";
+    const repo = String(repoOverride || process.env.COMPANY_SETUP_REPO || "").trim();
+    const ref = String(refOverride || process.env.COMPANY_SETUP_REF || "main").trim();
+    if (!repo || /^(your-org|your-company)\//i.test(repo) || !/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(repo)) {
+      die("Refusing to fetch remote config.toml without a valid --repo owner/name (or COMPANY_SETUP_REPO).");
+    }
+    if (!/^[A-Za-z0-9._/-]+$/.test(ref) || ref.includes("..")) {
+      die(`Invalid --ref '${ref}'`);
+    }
     const url = `https://raw.githubusercontent.com/${repo}/${ref}/config.toml`;
     const resp = await fetch(url);
     if (!resp.ok) die(`Failed to fetch config.toml from ${url} (HTTP ${resp.status})`);

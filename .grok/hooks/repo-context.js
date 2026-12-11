@@ -5,7 +5,6 @@
  * into agent context so every agent knows what is happening across the repo.
  */
 
-import { existsSync } from "node:fs";
 import { basename, resolve } from "node:path";
 
 function run(cmd, cwd, timeoutMs = 2500) {

@@ -42,13 +42,14 @@ export const CORE_RULE_FILES = [
   "05-mcpfs.md",
 ];
 
-function getPinnedSecurityAuditSha() {
+async function getPinnedSecurityAuditSha(cfg) {
   const localVersions = SCRIPT_DIR ? join(SCRIPT_DIR, "versions.json") : "";
   const candidate = localVersions && existsSync(localVersions)
     ? localVersions
     : join(WORK_DIR, "versions.json");
   if (!existsSync(candidate)) {
-    fetchAsset("versions.json", candidate);
+    const ok = await fetchAsset("versions.json", candidate, cfg?.repo, cfg?.ref);
+    if (!ok) die("Failed to fetch versions.json to resolve pinned security-audit commit SHA");
   }
   const parsed = JSON.parse(readFileSync(candidate, "utf8"));
   const sha = String(parsed?.skills?.["security-audit"]?.pinned_commit || "").trim();
@@ -58,8 +59,8 @@ function getPinnedSecurityAuditSha() {
   return sha;
 }
 
-export function installOrUpdateSecurityAuditSkill(targetHome) {
-  const pinnedSha = getPinnedSecurityAuditSha();
+export async function installOrUpdateSecurityAuditSkill(targetHome, cfg) {
+  const pinnedSha = await getPinnedSecurityAuditSha(cfg);
   const cacheRepoDir = join(targetHome, ".grok", "cache", "repos", "security-audit-skill");
   const agentsSkillsDir = join(targetHome, ".agents", "skills");
   const dstDir = join(agentsSkillsDir, "security-audit");
@@ -212,7 +213,7 @@ export async function installGrokConfig(targetHome, cfg) {
     }
   }
 
-  installOrUpdateSecurityAuditSkill(targetHome);
+  await installOrUpdateSecurityAuditSkill(targetHome, cfg);
 
   // Clear and recreate relative symlinks from ~/.agents/ (and repo .agents/) into .grok, .claude, .pi, .cursor
   const dstSyncSymlinks = join(agentsRoot, "sync-symlinks.js");

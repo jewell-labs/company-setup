@@ -560,19 +560,19 @@ const TOOLS_SPEC = [
   {
     name: "decide_multimodal",
     description:
-      "Run fast SystemOne typed decisions (noul yes/no, choice, score) over text, documents (inline or local file paths), and images (data URIs, URLs, or local PNG/JPG/WEBP paths) using local oMLX SystemOne models (clef-flash-4bit, Qwen3.5-9B-4bit, OpenJev-Flash-9B-MLX-4bit). Set ensemble=true to run 2 models in parallel and return consensus probabilities.",
+      "Run fast SystemOne typed decisions (noul yes/no, choice, score) over text, documents (inline strings or {title, content, path} objects confined to OMLX_ALLOWED_ROOT), and images (data URIs or workspace-local PNG/JPG/WEBP paths; remote URLs disabled) using local oMLX SystemOne models (clef-flash-4bit, Qwen3.5-9B-4bit, OpenJev-Flash-9B-MLX-4bit). Set ensemble=true to run 2 models in parallel and return consensus probabilities.",
     inputSchema: {
       type: "object",
       properties: {
         text: { type: "string", description: "Primary text/state context to evaluate." },
         documents: {
           type: "array",
-          description: "Array of document strings, local file paths, or {title, content, path} objects.",
+          description: "Array of inline document strings or {title, content, path} objects (workspace-local paths only).",
           items: {},
         },
         images: {
           type: "array",
-          description: "Array of image data URIs, URLs, or local PNG/JPG/WEBP file paths.",
+          description: "Array of image data URIs or workspace-local PNG/JPG/WEBP file paths (remote URLs disabled).",
           items: { type: "string" },
         },
         questions: {

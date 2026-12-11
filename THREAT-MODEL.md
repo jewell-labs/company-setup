@@ -45,7 +45,7 @@
 ### S1 Cloudflare Workers Evals Platform
 - paths: `apps/evals-bench/**`
 - reached by: P1, P4
-- input: HTTP requests to `/api/*`, `/health`, `/events`, and static SPA routes; JSON payloads, query parameters, and outbound inference target URLs.
+- input: HTTP requests to `/api/*`, `/health`, `/api/stream`, and static SPA routes; JSON payloads, query parameters, and outbound inference target URLs.
 - invariants:
   - I1 Every write endpoint and protected read endpoint fails closed unless `EVALS_INGEST_TOKEN` matches in constant time (or explicit `ALLOW_UNAUTHENTICATED_DEV`/`PUBLIC_READ` is `"true"`). Enforced: `apps/evals-bench/src/index.js` `checkIngestAuth`, `checkReadAuth`, `timingSafeEqualStr`.
   - I2 Request bodies are read via streaming byte-bounded chunks and rejected with HTTP 413 as soon as `maxBytes` is exceeded. Enforced: `apps/evals-bench/src/index.js` `readBoundedBodyText`.
@@ -71,7 +71,7 @@
 - input: Untrusted repo `.agents/` trees and symlinks; external GitHub PR metadata (`gh pr list`); agent Bash/Read tool invocations.
 - invariants:
   - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), and private-key/auth reads; general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
-  - I11 `sync-symlinks.js` confines all target paths and project-scope canonical sources within their root (rejecting symlinked ancestors) and writes `.pi/APPEND_SYSTEM.md` via `randomBytes(16)` + `O_CREAT | O_EXCL | O_NOFOLLOW` + atomic rename. Enforced: `.agents/sync-symlinks.js` `assertTargetWithinRoot`, `assertCanonicalSourceWithinRoot`, `writeFileAtomicExclusive`.
+  - I11 `sync-symlinks.js` confines all target paths and project-scope canonical sources within their root (rejecting symlinked ancestors) and writes `.pi/APPEND_SYSTEM.md` via `randomBytes(16)` + `O_CREAT | O_EXCL | O_NOFOLLOW` + atomic rename. Enforced: `.agents/sync-symlinks.js` `assertTargetWithinRoot`, `assertCanonicalSourceWithinRoot`, `syncScope`.
   - I12 `repo-context.js` strips ANSI/control/bidi characters, bounds lengths, validates GitHub URLs, and wraps external PR metadata in explicit untrusted-data delimiters. Enforced: `.grok/hooks/repo-context.js` `sanitizeUntrustedText`, `sanitizeGitHubUrl`.
 - sinks: `symlinkSync`, `rmSync`, `renameSync`, Grok Build `SessionStart` `additionalContext`, agent shell execution.
 
@@ -82,7 +82,7 @@
 - invariants:
   - I13 `install-ssh-ca.sh` and its staged `/etc/ssh/` inputs are staged in an invoker-owned `0o700` directory (`WORK_DIR` or invoker `~/.config`), never inside `sshUser`'s home directory, and verify non-symlink + root/invoker ownership before installing as `root`. Enforced: `scripts/lib/cloudflare-access.js` `installLocal`, `scripts/lib/host.js` `runHostSetup`, `scripts/lib/client.js` `setupInboundSshPeer`.
   - I14 The SSH Access app policy authorizes only explicit `emails` entries (never `email_domain`) to prevent local-part principal collisions against `/etc/ssh/auth_principals`. Enforced: `scripts/lib/cloudflare-access.js` `provisionCloudflareAccess`.
-  - I15 `WORK_DIR` is created exclusively with `mkdtempSync` and mode `0o700`, and `setup.sh` / `common.js` fail closed on unset or placeholder `your-org/*` / `your-company/*` repos. Enforced: `scripts/lib/common.js` `WORK_DIR`, `cleanRepo`; `setup.sh`.
+  - I15 `WORK_DIR` is created exclusively with `mkdtempSync` and mode `0o700`, and `setup.sh` / `common.js` / `setup.js` fail closed on unset or placeholder `your-org/*` / `your-company/*` repos. Enforced: `scripts/lib/common.js` `WORK_DIR`, `fetchAsset`; `setup.js` `loadConfig`; `setup.sh`.
   - I16 `security-audit` skill installation verifies the pinned commit SHA from `versions.json` before copying into `~/.agents/skills/`. Enforced: `scripts/lib/grok.js`, `versions.json`.
 - sinks: `sudo` execution, `/etc/ssh/*`, `/Library/LaunchDaemons/*`, macOS Keychain, Cloudflare API mutations.
 
