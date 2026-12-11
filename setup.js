@@ -112,10 +112,11 @@ function parseCliArgs(argv) {
     "email-domain", "omlx-host", "omlx-port", "wired-mb", "role", "repo", "ref",
     "local-host", "local-user", "local-group", "peer", "ssh-alias", "evals-subdomain",
     "tunnel-protocol", "client-alive-interval", "client-alive-count-max",
-    "server-alive-interval", "server-alive-count-max",
+    "server-alive-interval", "server-alive-count-max", "lan-host", "tmux-session",
   ]);
   const boolFlags = new Set([
-    "no-omlx", "no-forward-omlx", "bidirectional", "keep-authorized-keys",
+    "no-omlx", "no-forward-omlx", "no-lan-fallback", "no-shell-alias",
+    "bidirectional", "keep-authorized-keys",
     "force-omlx-config", "skip-ssh-test", "with-sudo", "non-interactive", "check",
     "enable-evals", "help", "h",
   ]);
@@ -249,6 +250,10 @@ async function main() {
     controlPersist: getVal(schema, "client", "control_persist", "10m"),
     serverAliveInterval: cli.flags["server-alive-interval"] ?? (process.env.SERVER_ALIVE_INTERVAL || undefined) ?? getVal(schema, "client", "server_alive_interval", DEFAULT_SERVER_ALIVE_INTERVAL),
     serverAliveCountMax: cli.flags["server-alive-count-max"] ?? (process.env.SERVER_ALIVE_COUNT_MAX || undefined) ?? getVal(schema, "client", "server_alive_count_max", DEFAULT_SERVER_ALIVE_COUNT_MAX),
+    lanFallback: cli.flags["no-lan-fallback"] ? false : Boolean(getVal(schema, "client", "lan_fallback", true)),
+    lanHost: cli.flags["lan-host"] || process.env.LAN_HOST || getVal(schema, "client", "lan_host", ""),
+    tmuxSession: cli.flags["tmux-session"] || process.env.TMUX_SESSION || getVal(schema, "client", "tmux_session", "main"),
+    shellAlias: cli.flags["no-shell-alias"] ? false : Boolean(getVal(schema, "client", "shell_alias", true)),
     peers: [...(Array.isArray(peersFromToml) ? peersFromToml : []), ...cli.peers],
     role: cli.flags.role || "",
     withSudo: Boolean(cli.flags["with-sudo"] || getVal(schema, "verify", "with_sudo", false)),
@@ -321,6 +326,10 @@ async function main() {
     configureSshClientPeer(targetHost, apex, targetUser, team, cfg.forwardOmlx, cfg.omlxPort, cfg.controlPersist, {
       serverAliveInterval: cfg.serverAliveInterval,
       serverAliveCountMax: cfg.serverAliveCountMax,
+      lanFallback: cfg.lanFallback,
+      lanHost: cfg.lanHost,
+      shellAlias: cfg.shellAlias,
+      tmuxSession: cfg.tmuxSession,
     });
     if (cfg.bidirectional) await setupInboundSshPeer(cfg);
     updateAllPinnedPackages(homedir(), "client", false);

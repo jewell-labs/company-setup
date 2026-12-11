@@ -208,6 +208,30 @@ description = "Optional list of peer specs ('host' or 'host:user') that host set
 options = ["Array of 'host' or 'host:user' strings (e.g. ['mbp:mbp'])"]
 recommended = "List laptop peers here (or pass --peer mbp:mbp) so your studio host can SSH back into every bidirectional peer out of the box."
 
+[client.lan_fallback]
+value = true
+description = "When true, client ~/.ssh/config probes the target host on the local LAN (<lan_host>:22) before falling back to Cloudflare Tunnel ProxyCommand, while still authenticating with Cloudflare Access short-lived certs and HostKeyAlias."
+options = [true, false]
+recommended = "Keep true so same-LAN SSH sessions get <1ms latency and never drop when Cloudflare Edge recycles individual tunnel connections."
+
+[client.lan_host]
+value = ""
+description = "Optional LAN hostname or IP probed when client.lan_fallback is true (defaults to <target_host>.local via mDNS)."
+options = ["mDNS hostname (e.g. 'studio.local'), static LAN IP, or empty for '<target_host>.local'"]
+recommended = "Leave empty to use '<target_host>.local' automatically via macOS Bonjour/mDNS."
+
+[client.tmux_session]
+value = "main"
+description = "Default remote tmux session name opened or reattached by the managed shell alias (e.g. typing 'studio')."
+options = ["Any alphanumeric/hyphen/underscore session name (default: 'main')"]
+recommended = "Use 'main' so reconnecting after any network or Cloudflare Edge recycle lands directly back in your running shells and agent sessions."
+
+[client.shell_alias]
+value = true
+description = "When true, installs a managed shell function in ~/.zshrc for each configured SSH target host (e.g. 'studio') that opens or reattaches its remote tmux session."
+options = [true, false]
+recommended = "Keep true so typing the host short name (e.g. 'studio') immediately attaches to your persistent tmux session while 'ssh studio' remains plain SSH."
+
 [grok.install_deterministic_config]
 value = true
 description = "Install canonical ~/.agents/ (AGENTS.md, skills, agents, sync-symlinks.js) with runtime symlinks into .grok/.claude/.pi/.cursor, plus repo-managed ~/.grok/config.toml, ~/.grok/mcp/omlx-local-mcp.js, hooks, statusline, and versions.json during host, client, and grok modes."
