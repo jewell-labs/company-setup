@@ -15,22 +15,32 @@ interface RankInput {
   local_bonus?: number;
 }
 
-export default async function rankModels(args: RankInput = {}) {
-  const candidates = Array.isArray(args.candidates) ? args.candidates : [];
-  const minPassRate = Number.isFinite(Number(args.min_pass_rate)) ? Number(args.min_pass_rate) : 0.8;
-  const localBonus = Number.isFinite(Number(args.local_bonus)) ? Number(args.local_bonus) : 0.12;
+const MAX_CANDIDATES = 200;
 
-  const scored = candidates
+function parseFiniteOrDefault(raw: unknown, fallback: number, min: number, max: number): number {
+  if (raw === null || raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, n));
+}
+
+export default async function rankModels(args: RankInput = {}) {
+  const rawCandidates = Array.isArray(args.candidates) ? args.candidates.slice(0, MAX_CANDIDATES) : [];
+  const minPassRate = parseFiniteOrDefault(args.min_pass_rate, 0.8, 0, 1);
+  const localBonus = parseFiniteOrDefault(args.local_bonus, 0.06, 0, 0.2);
+
+  const scored = rawCandidates
+    .filter((c): c is ModelCandidate => Boolean(c && typeof c === "object" && Number.isFinite(Number(c.pass_rate))))
     .map((c) => {
-      const passRate = Math.max(0, Math.min(1, Number(c.pass_rate) || 0));
-      const latencyMs = Math.max(1, Number(c.latency_ms) || 1000);
-      const costUsd = Math.max(0, Number(c.cost_usd) || 0);
+      const passRate = Math.max(0, Math.min(1, Number(c.pass_rate)));
+      const latencyMs = parseFiniteOrDefault(c.latency_ms, 1000, 0, 600_000);
+      const costUsd = parseFiniteOrDefault(c.cost_usd, 0, 0, 100);
       const isLocal = String(c.tier || "").toLowerCase() === "local";
       const qualified = passRate >= minPassRate;
 
-      // Higher pass_rate, lower latency, lower cost, plus local-first preference bonus
-      const latencyPenalty = Math.min(0.25, Math.log10(latencyMs / 100 + 1) * 0.08);
-      const costPenalty = Math.min(0.3, costUsd * 10);
+      // Accuracy-dominant utility with logarithmic latency & cost penalties + bounded local bonus
+      const latencyPenalty = Math.min(0.15, Math.log10(latencyMs / 250 + 1) * 0.05);
+      const costPenalty = Math.min(0.12, Math.log10(costUsd * 100 + 1) * 0.06);
       const score = Number((passRate + (isLocal ? localBonus : 0) - latencyPenalty - costPenalty).toFixed(4));
 
       return {
@@ -45,8 +55,12 @@ export default async function rankModels(args: RankInput = {}) {
     })
     .sort((a, b) => Number(b.qualified) - Number(a.qualified) || b.score - a.score || a.model.localeCompare(b.model));
 
+  const recommended = scored.find((s) => s.qualified) ?? null;
+
   return {
-    recommended: scored.find((s) => s.qualified) || scored[0] || null,
+    recommended,
+    qualified_count: scored.filter((s) => s.qualified).length,
+    reason: recommended ? "ok" : "no_qualified_candidates",
     ranked: scored,
   };
 }

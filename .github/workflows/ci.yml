@@ -26,8 +26,11 @@ jobs:
       - name: Lint JS sources with oxlint
         run: bunx oxlint --format=agent scripts/ apps/mcpfs/src/ apps/mcpfs/client/ apps/evals-bench/src/
 
+      - name: Verify OFS runtime & scorer tests
+        run: bun test scripts/ofs.test.js
+
       - name: Verify apps/mcpfs
         run: cd apps/mcpfs && bun install --frozen-lockfile && bun test tests/ && bunx wrangler deploy --dry-run
 
       - name: Verify apps/evals-bench
-        run: cd apps/evals-bench && bun install --frozen-lockfile && bunx wrangler deploy --dry-run
+        run: cd apps/evals-bench && bun install --frozen-lockfile && bun test tests/ && bunx wrangler deploy --dry-run

@@ -3,7 +3,12 @@
  * proxy (`POST /api/decide`) handlers for `apps/evals-bench`.
  */
 
-import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "../../../templates/grok/mcp/systemone.js";
+import {
+  SYSTEM_ONE_MODELS,
+  buildMultimodalState,
+  isValidSystemOneAnswers,
+  mergeSystemOneConsensus,
+} from "../../../templates/grok/mcp/systemone.js";
 import {
   MAX_INGEST_BYTES,
   MAX_UPSTREAM_BYTES,
@@ -182,20 +187,28 @@ export async function handlePlaygroundRun(request, env, hubStub, cors) {
   });
 }
 
+const DATA_IMAGE_URI_RE = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/;
+
 export async function handleSystemOneDecide(request, env, cors) {
   const parsedBody = await readBoundedJson(request, MAX_INGEST_BYTES);
   if (!parsedBody.ok) return json({ error: parsedBody.error }, parsedBody.status, cors);
   const body = parsedBody.data;
   const images = Array.isArray(body.images) ? body.images.filter(Boolean) : [];
+  for (const img of images) {
+    if (typeof img !== "string" || !DATA_IMAGE_URI_RE.test(img)) {
+      return json({ error: "images entries must be base64 data:image/(png|jpeg|webp) URIs" }, 400, cors);
+    }
+  }
   const documents = Array.isArray(body.documents) ? body.documents : [];
   const questions = body.questions;
-  if (!questions || typeof questions !== "object" || Object.keys(questions).length === 0) {
+  if (!questions || typeof questions !== "object" || Array.isArray(questions) || Object.keys(questions).length === 0) {
     return json({ error: "questions object (noul/choice/score) is required" }, 400, cors);
   }
 
   const defaultEndpoint = env.OMLX_ENDPOINT_URL || `https://omlx.${env.COMPANY_DOMAIN || "acme.example"}`;
   const endpoint = resolveSafeEndpoint(body.endpoint_url, defaultEndpoint, body.api_key, env.OMLX_API_KEY || "cf-access", env);
   if (!endpoint.ok) return json({ error: endpoint.error }, 400, cors);
+  const systemOneBase = endpoint.url.replace(/\/v1\/?$/, "");
 
   const state = buildMultimodalState(body.state ?? body.text ?? "", documents);
   const hasVision = images.length > 0;
@@ -211,7 +224,7 @@ export async function handleSystemOneDecide(request, env, cors) {
       try {
         const headers = { "content-type": "application/json" };
         if (endpoint.apiKey) headers.authorization = `Bearer ${endpoint.apiKey}`;
-        const resp = await fetch(`${endpoint.url}/v1/systemone`, {
+        const resp = await fetch(`${systemOneBase}/v1/systemone`, {
           method: "POST",
           headers,
           redirect: "manual",
@@ -226,6 +239,9 @@ export async function handleSystemOneDecide(request, env, cors) {
         if (!bounded.ok) return { model, ok: false, status: 502, duration_ms: ms, error: bounded.error };
         if (!resp.ok) return { model, ok: false, status: resp.status, duration_ms: ms, error: bounded.text.slice(0, 300) };
         const data = safeJsonParse(bounded.text, {});
+        if (!isValidSystemOneAnswers(data?.answers)) {
+          return { model, ok: false, status: 502, duration_ms: ms, error: "Upstream SystemOne response missing valid answers object" };
+        }
         return { model, ok: true, duration_ms: ms, answers: data.answers, usage: data.usage };
       } catch (err) {
         return { model, ok: false, duration_ms: Date.now() - mt0, error: String(err) };
@@ -235,9 +251,10 @@ export async function handleSystemOneDecide(request, env, cors) {
 
   const consensus = mergeSystemOneConsensus(perModel);
   const okCount = perModel.filter((r) => r.ok).length;
+  const hasConsensus = Object.keys(consensus).length > 0;
   return json(
     {
-      ok: okCount > 0,
+      ok: okCount > 0 && hasConsensus,
       multimodal: { text: Boolean(body.state || body.text), documents: documents.length, images: images.length },
       models_used: selectedModels,
       ensemble: Boolean(body.ensemble),
@@ -245,7 +262,7 @@ export async function handleSystemOneDecide(request, env, cors) {
       answers: consensus,
       per_model: perModel,
     },
-    okCount > 0 ? 200 : 502,
+    okCount > 0 && hasConsensus ? 200 : 502,
     cors
   );
 }

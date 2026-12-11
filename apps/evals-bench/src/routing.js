@@ -19,6 +19,46 @@ export const REVERSE_MODEL_ALIASES = Object.fromEntries(
 
 export const CLOUD_ONLY_CATEGORIES = new Set(["security-audit", "architecture"]);
 
+/**
+ * Canonicalize task category slugs (lowercase, hyphenated) so policy sets
+ * such as `CLOUD_ONLY_CATEGORIES` cannot be bypassed via casing or underscores.
+ */
+export function normalizeCategory(category) {
+  const cleaned = String(category || "")
+    .trim()
+    .toLowerCase()
+    .replace(/[_\s]+/g, "-")
+    .replace(/[^a-z0-9-]/g, "")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "");
+  return cleaned || "scoped-edit";
+}
+
+/**
+ * Parse an optional finite numeric parameter (e.g. URL query param).
+ * Critically treats `null`, `undefined`, and `""` as missing (returning `fallback`)
+ * instead of coercing `Number(null)` -> `0`.
+ */
+export function parseOptionalFinite(raw, fallback, { min = -Infinity, max = Infinity, trunc = false } = {}) {
+  if (raw === null || raw === undefined || String(raw).trim() === "") return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const clamped = Math.min(max, Math.max(min, n));
+  return trunc ? Math.trunc(clamped) : clamped;
+}
+
+/**
+ * Parse an optional non-negative finite telemetry metric.
+ * Missing (`null`/`undefined`/`""`), non-finite, or negative inputs return `null`
+ * so SQLite stores `NULL` rather than fake `0`s.
+ */
+export function parseNonNegFinite(raw, { round = false } = {}) {
+  if (raw === null || raw === undefined || raw === "") return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return round ? Math.round(n) : n;
+}
+
 export function normalizeModel(model, provider = "") {
   const raw = String(model || "default").trim();
   if (MODEL_ALIASES[raw]) {
@@ -37,7 +77,9 @@ export function normalizeModel(model, provider = "") {
  * One-sided 90% Wilson score lower bound (z = 1.28155).
  */
 export function wilsonLowerBound(successes, n, z = 1.28155) {
-  if (n <= 0) return 0;
+  if (!Number.isFinite(successes) || !Number.isFinite(n) || n <= 0 || !Number.isFinite(z) || z < 0) {
+    return 0;
+  }
   const p = Math.max(0, Math.min(1, successes / n));
   const z2 = z * z;
   const denom = 1 + z2 / n;
@@ -46,29 +88,38 @@ export function wilsonLowerBound(successes, n, z = 1.28155) {
   return Math.max(0, (center - spread) / denom);
 }
 
-export function percentile(values, p) {
-  const nums = values.filter((v) => typeof v === "number" && Number.isFinite(v)).sort((a, b) => a - b);
+export function percentile(values, p, decimals = 0) {
+  const nums = values
+    .filter((v) => typeof v === "number" && Number.isFinite(v) && v >= 0)
+    .sort((a, b) => a - b);
   if (nums.length === 0) return null;
   const idx = Math.min(nums.length - 1, Math.max(0, Math.ceil((p / 100) * nums.length) - 1));
-  return Math.round(nums[idx]);
+  const val = nums[idx];
+  return decimals > 0 ? Number(val.toFixed(decimals)) : Math.round(val);
 }
 
 /**
- * Aggregate raw D1 rows into per-(task_category, model, provider) stats with 30d recency decay.
+ * Aggregate raw D1/SQLite rows into per-(task_category, model, provider) stats
+ * with 30-day exponential recency decay.
  */
 export function aggregateModelStats(rows, nowMs = Date.now()) {
   const HALF_LIFE_MS = 30 * 24 * 60 * 60 * 1000;
+  const safeNow = Number.isFinite(nowMs) ? nowMs : Date.now();
   const groups = new Map();
 
-  for (const row of rows) {
-    const key = `${row.task_category}::${row.model}::${row.provider}`;
+  for (const row of rows || []) {
+    if (!row || typeof row !== "object") continue;
+    const cat = normalizeCategory(row.task_category);
+    const model = String(row.model || "unknown");
+    const provider = String(row.provider || "unknown");
+    const key = `${cat}::${model}::${provider}`;
     let g = groups.get(key);
     if (!g) {
       g = {
-        task_category: row.task_category,
-        model: row.model,
-        provider: row.provider,
-        grok_alias: REVERSE_MODEL_ALIASES[row.model] || row.model,
+        task_category: cat,
+        model,
+        provider,
+        grok_alias: REVERSE_MODEL_ALIASES[model] || model,
         runs: 0,
         passed_raw: 0,
         w_n: 0,
@@ -83,21 +134,29 @@ export function aggregateModelStats(rows, nowMs = Date.now()) {
       groups.set(key, g);
     }
 
-    const ageMs = Math.max(0, nowMs - Number(row.ts_epoch_ms || nowMs));
+    const rawTs = Number(row.ts_epoch_ms);
+    const tsMs = Number.isFinite(rawTs) && rawTs > 0 ? Math.min(safeNow, rawTs) : safeNow;
+    const ageMs = Math.max(0, safeNow - tsMs);
     const w = Math.pow(0.5, ageMs / HALF_LIFE_MS);
 
     g.runs += 1;
     g.passed_raw += row.passed ? 1 : 0;
     g.w_n += w;
     g.w_s += row.passed ? w : 0;
-    if (row.checks_total > 0) {
-      g.checks_ratio_sum += row.checks_passed / row.checks_total;
+    if (Number.isFinite(row.checks_total) && row.checks_total > 0 && Number.isFinite(row.checks_passed)) {
+      g.checks_ratio_sum += Math.max(0, Math.min(1, row.checks_passed / row.checks_total));
       g.checks_ratio_count += 1;
     }
-    if (typeof row.duration_ms === "number") g.durations.push(row.duration_ms);
-    if (typeof row.ttft_ms === "number") g.ttfts.push(row.ttft_ms);
-    if (typeof row.tps === "number") g.tps_vals.push(row.tps);
-    if (row.ts_epoch_ms > g.last_ts_ms) g.last_ts_ms = row.ts_epoch_ms;
+    if (typeof row.duration_ms === "number" && Number.isFinite(row.duration_ms) && row.duration_ms >= 0) {
+      g.durations.push(row.duration_ms);
+    }
+    if (typeof row.ttft_ms === "number" && Number.isFinite(row.ttft_ms) && row.ttft_ms >= 0) {
+      g.ttfts.push(row.ttft_ms);
+    }
+    if (typeof row.tps === "number" && Number.isFinite(row.tps) && row.tps >= 0) {
+      g.tps_vals.push(row.tps);
+    }
+    if (tsMs > g.last_ts_ms) g.last_ts_ms = tsMs;
   }
 
   const out = [];
@@ -118,7 +177,7 @@ export function aggregateModelStats(rows, nowMs = Date.now()) {
       p50_duration_ms: percentile(g.durations, 50),
       p95_duration_ms: percentile(g.durations, 95),
       p50_ttft_ms: percentile(g.ttfts, 50),
-      p50_tps: g.tps_vals.length > 0 ? Number((g.tps_vals.reduce((a, b) => a + b, 0) / g.tps_vals.length).toFixed(1)) : null,
+      p50_tps: percentile(g.tps_vals, 50, 1),
       last_ts_ms: g.last_ts_ms,
     });
   }
@@ -129,20 +188,22 @@ export function aggregateModelStats(rows, nowMs = Date.now()) {
  * Decide best model for a single `task_category`.
  */
 export function recommendForCategory(taskCategory, statsRows, opts = {}) {
-  const minSamples = opts.minSamples ?? 3;
-  const minPassRate = opts.minPassRate ?? 0.85;
-  const minWilsonLb = opts.minWilsonLb ?? 0.6;
-  const maxLatencyMs = opts.maxLatencyMs ?? 120_000;
+  const cat = normalizeCategory(taskCategory);
+  const minSamples = parseOptionalFinite(opts.minSamples, 3, { min: 1, max: 1000, trunc: true });
+  const minPassRate = parseOptionalFinite(opts.minPassRate, 0.85, { min: 0, max: 1 });
+  const minWilsonLb = parseOptionalFinite(opts.minWilsonLb, 0.6, { min: 0, max: 1 });
+  const maxLatencyMs = parseOptionalFinite(opts.maxLatencyMs, 120_000, { min: 100, max: 3_600_000 });
 
-  const catStats = statsRows
-    .filter((s) => s.task_category === taskCategory)
+  const catStats = (statsRows || [])
+    .filter((s) => normalizeCategory(s.task_category) === cat)
     .sort((a, b) => b.wilson_lower_bound - a.wilson_lower_bound || (a.p50_duration_ms ?? 9e9) - (b.p50_duration_ms ?? 9e9));
 
-  if (CLOUD_ONLY_CATEGORIES.has(taskCategory)) {
+  if (CLOUD_ONLY_CATEGORIES.has(cat)) {
     return {
-      task_category: taskCategory,
+      task_category: cat,
       decision: "cloud",
       recommended_model: "default",
+      grok_model_id: "default",
       provider: "xai",
       confidence: 1.0,
       reason: "cloud_only_category",
@@ -167,32 +228,44 @@ export function recommendForCategory(taskCategory, statsRows, opts = {}) {
     });
     const best = qualifying[0];
     return {
-      task_category: taskCategory,
+      task_category: cat,
       decision: "local",
       recommended_model: best.model,
       grok_model_id: best.grok_alias,
       provider: best.provider,
       confidence: best.wilson_lower_bound,
-      reason: `qualified_local (pass=${Math.round(best.pass_rate * 100)}%, n=${best.runs}, lb=${Math.round(best.wilson_lower_bound * 100)}%)`,
+      reason: `qualified_local (pass=${Math.round(best.pass_rate * 100)}%, eff_n=${best.effective_n}, lb=${Math.round(best.wilson_lower_bound * 100)}%)`,
       stats: best,
       candidates: catStats,
     };
   }
 
   const bestLocal = localCandidates[0] || null;
-  const reason = !bestLocal
-    ? "no_local_samples"
-    : bestLocal.effective_n < minSamples
-      ? `insufficient_samples (${bestLocal.runs}/${minSamples})`
-      : `below_threshold (pass=${Math.round(bestLocal.pass_rate * 100)}% < ${Math.round(minPassRate * 100)}%)`;
+  let reason = "no_local_samples";
+  if (bestLocal) {
+    const failures = [];
+    if (bestLocal.effective_n < minSamples) {
+      failures.push(`insufficient_effective_n (${bestLocal.effective_n}/${minSamples})`);
+    }
+    if (bestLocal.pass_rate < minPassRate) {
+      failures.push(`low_pass_rate (${Math.round(bestLocal.pass_rate * 100)}% < ${Math.round(minPassRate * 100)}%)`);
+    }
+    if (bestLocal.wilson_lower_bound < minWilsonLb) {
+      failures.push(`low_wilson_lb (${Math.round(bestLocal.wilson_lower_bound * 100)}% < ${Math.round(minWilsonLb * 100)}%)`);
+    }
+    if (bestLocal.p95_duration_ms != null && bestLocal.p95_duration_ms > maxLatencyMs) {
+      failures.push(`high_p95_latency (${bestLocal.p95_duration_ms}ms > ${maxLatencyMs}ms)`);
+    }
+    reason = failures.length > 0 ? failures.join("; ") : "below_threshold";
+  }
 
   return {
-    task_category: taskCategory,
+    task_category: cat,
     decision: "cloud",
     recommended_model: "default",
     grok_model_id: "default",
     provider: "xai",
-    confidence: bestLocal ? Number((1 - bestLocal.pass_rate).toFixed(2)) : 0.5,
+    confidence: bestLocal ? Number(Math.max(0.5, 1 - bestLocal.wilson_lower_bound).toFixed(2)) : 0.5,
     reason,
     best_local: bestLocal,
     candidates: catStats,
