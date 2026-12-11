@@ -32,10 +32,6 @@ allow_external_auth = false
 managed_config = false
 subagent_model_inheritance = false
 
-[ui.notifications]
-condition = "always"
-method = "osc9"
-
 [ui.status_line]
 type = "command"
 command = "__HOME__/.grok/statusline.sh"
@@ -318,6 +314,17 @@ args = ["__HOME__/.agents/mcpfs/mcp-proxy.js", "--app", "omlx-local", "--source"
 enabled = true
 startup_timeout_sec = 15
 tool_timeout_sec = 300
+
+# ---------------------------------------------------------------------------
+# Local Ataraxy-Labs/sem MCP server (entity-level semantic diff, caller graph,
+# impact analysis, and review certificates; local-only, zero telemetry).
+# ---------------------------------------------------------------------------
+[mcp_servers.sem]
+command = "/opt/homebrew/bin/sem"
+args = ["mcp"]
+enabled = true
+startup_timeout_sec = 15
+tool_timeout_sec = 120
 
 # ---------------------------------------------------------------------------
 # Central Cloudflare mcpfs gateway (strict 4-tool Code Mode over Streamable

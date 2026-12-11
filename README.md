@@ -150,11 +150,11 @@ See [`CLOUDFLARE.md`](CLOUDFLARE.md#multi-company-support-companieslocaljson--ac
 | [`companies.example.json`](companies.example.json) | Example multi-company registry (copy to gitignored `companies.local.json`) |
 | [`scripts/access-ssh-setup.js`](scripts/access-ssh-setup.js) | Pure Bun Access SSH CA setup (typed NDJSON); merges new CAs into `/etc/ssh/cloudflare-access-ca.pub` |
 | [`versions.json`](versions.json) | Static package version lockfile & Bun-only runtime policy |
-| [`.grok/config.toml`](.grok/config.toml) | Deterministic Grok Build config, `[permission]` rules, `[ui.status_line]`, oMLX models & MCP |
-| [`.grok/mcp/omlx-local-mcp.js`](.grok/mcp/omlx-local-mcp.js) | Pure Bun JS MCP server (`stdio` + Streamable HTTP `--http`) |
-| [`.grok/hooks/check-versions.js`](.grok/hooks/check-versions.js) | `SessionStart` hook checking installed versions vs `versions.json` & upstream |
-| [`.grok/hooks/repo-context.js`](.grok/hooks/repo-context.js) | `SessionStart` hook injecting Git branch, worktrees, and open GitHub PRs |
-| [`.grok/statusline.sh`](.grok/statusline.sh) | Custom Grok Build status line (branch, routed model, context %, compaction) |
+| [`templates/grok/config.toml`](templates/grok/config.toml) | Deterministic Grok Build config template (`[permission]`, `[ui.status_line]`, oMLX, `sem`, `mcpfs`) |
+| [`templates/grok/mcp/omlx-local-mcp.js`](templates/grok/mcp/omlx-local-mcp.js) | Pure Bun JS MCP server (`stdio` + Streamable HTTP `--http`) |
+| [`templates/grok/hooks/check-versions.js`](templates/grok/hooks/check-versions.js) | `SessionStart` hook checking installed versions vs `versions.json` & upstream |
+| [`templates/grok/hooks/repo-context.js`](templates/grok/hooks/repo-context.js) | `SessionStart` hook injecting Git branch, worktrees, and open GitHub PRs |
+| [`templates/grok/statusline.sh`](templates/grok/statusline.sh) | Custom Grok Build status line (branch, routed model, context %, compaction) |
 | [`.agents/`](.agents/) | Canonical agent instructions (`AGENTS.md`), `skills/`, `agents/`, and `sync-symlinks.js` (runtime-symlinked into `.grok`, `.claude`, `.pi`, `.cursor`) |
 | [`CLOUDFLARE.md`](CLOUDFLARE.md) | Cloudflare Tunnel, DNS, Zero Trust Access & SSH CA reference |
 | [`PLIST.md`](PLIST.md) | Always-on macOS `launchd` LaunchDaemon reference |

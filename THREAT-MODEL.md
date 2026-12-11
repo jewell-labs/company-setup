@@ -2,7 +2,7 @@
 <!-- threat-model-format: 1 -->
 
 ## System
-`company-setup` is a public, forkable macOS host/client provisioning toolkit and canonical multi-harness AI agent configuration repository (Bun + JS/TS). It ships five runtime components: (1) a Cloudflare Workers + SQLite Durable Object evals & routing platform (`apps/evals-bench`), (2) a stdio/Streamable-HTTP MCP server for local Apple Silicon oMLX models (`.grok/mcp/omlx-local-mcp.js`), (3) Grok Build permission config, `SessionStart` hooks, and canonical `.agents/` symlink sync, (4) macOS host/client provisioning CLIs configuring Cloudflare Tunnels, Cloudflare Access short-lived SSH certificates, LaunchDaemons, and oMLX, and (5) Git pre-commit/CI hygiene and rule-compliance gates. The `evals/` directory is operator-invoked evaluation and benchmark tooling that does not ship.
+`company-setup` is a public, forkable macOS host/client provisioning toolkit and canonical multi-harness AI agent configuration repository (Bun + JS/TS). It ships five runtime components: (1) a Cloudflare Workers + SQLite Durable Object evals & routing platform (`apps/evals-bench`), (2) a stdio/Streamable-HTTP MCP server for local Apple Silicon oMLX models (`templates/grok/mcp/omlx-local-mcp.js`), (3) Grok Build permission config, `SessionStart` hooks, and canonical `.agents/` symlink sync, (4) macOS host/client provisioning CLIs configuring Cloudflare Tunnels, Cloudflare Access short-lived SSH certificates, LaunchDaemons, and oMLX, and (5) Git pre-commit/CI hygiene and rule-compliance gates. The `evals/` directory is operator-invoked evaluation and benchmark tooling that does not ship.
 
 ## Principals
 - P1 Unauthenticated remote internet attacker: anyone able to reach deployed Cloudflare Workers (`apps/evals-bench`) or Cloudflare Access edge hostnames over HTTPS. Controls: HTTP method, path, headers, query parameters, and request body. Trusted for: nothing.
@@ -55,24 +55,24 @@
 - sinks: SQLite Durable Object queries, outbound `fetch()`, SSE stream fan-out, HTTP responses.
 
 ### S2 Local oMLX MCP Server
-- paths: `.grok/mcp/**`
+- paths: `templates/grok/mcp/**`
 - reached by: P3, P4
 - input: JSON-RPC 2.0 `tools/call` arguments over stdio or `POST /mcp` (`--http` mode): `prompt`, `cwd`, `images`, `documents`, `evals_url`, `model_id`.
 - invariants:
-  - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `.grok/mcp/omlx-local-mcp.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
-  - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRunLocalCoder`, `resolveSafeLocalDir`, `buildSafeChildEnv`.
-  - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `.grok/mcp/omlx-local-mcp.js` `resolveSafeLocalFile`, `encodeImageInput`.
-  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; universal local/direct MCP telemetry enforces I13 dir/spool confinement, `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `source` & `error_class` metadata only. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `apps/mcpfs/client/telemetry.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/mcp-proxy.js`.
+  - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
+  - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `toolRunLocalCoder`, `resolveSafeLocalDir`, `buildSafeChildEnv`.
+  - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `resolveSafeLocalFile`, `encodeImageInput`.
+  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; universal local/direct MCP telemetry enforces I13 dir/spool confinement, `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `source` & `error_class` metadata only. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `apps/mcpfs/client/telemetry.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/mcp-proxy.js`.
 - sinks: `Bun.spawnSync` (`grok`), `readFileSync`, outbound `fetch()`.
 
 ### S3 Agent Config, Symlink Sync & SessionStart Hooks
-- paths: `.grok/config.toml`, `.grok/hooks/**`, `.grok/statusline.sh`, `.agents/sync-symlinks.js`, `.agents/mcpfs.json`
+- paths: `templates/grok/config.toml`, `templates/grok/hooks/**`, `templates/grok/statusline.sh`, `.agents/sync-symlinks.js`, `.agents/mcpfs.json`
 - reached by: P2, P3
 - input: Untrusted repo `.agents/` trees and symlinks; external GitHub PR metadata (`gh pr list`); agent Bash/Read tool invocations.
 - invariants:
-  - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), `curl --unix-socket`/`--abstract-unix-socket`, direct agent access to `agents/mcpfs/*`/`broker.sock`/`headers-helper`, and private-key/auth reads (`oauth*.json`, `mcp_credentials.json`, `auth*.json`); `curl` allow rules are pinned to exact oMLX `/v1/models` URLs and general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
+  - I10 `templates/grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), `curl --unix-socket`/`--abstract-unix-socket`, direct agent access to `agents/mcpfs/*`/`broker.sock`/`headers-helper`, and private-key/auth reads (`oauth*.json`, `mcp_credentials.json`, `auth*.json`); `curl` allow rules are pinned to exact oMLX `/v1/models` URLs and general `bun`/`bunx` require `ask`. Enforced: `templates/grok/config.toml` `[permission]`.
   - I11 `sync-symlinks.js` confines all target paths and project-scope canonical sources within their root (rejecting symlinked ancestors) and writes `.pi/APPEND_SYSTEM.md` via `randomBytes(16)` + `O_CREAT | O_EXCL | O_NOFOLLOW` + atomic rename. Enforced: `.agents/sync-symlinks.js` `assertTargetWithinRoot`, `assertCanonicalSourceWithinRoot`, `syncScope`.
-  - I12 `repo-context.js` strips ANSI/control/bidi characters, bounds lengths, validates GitHub URLs, and wraps external PR metadata in explicit untrusted-data delimiters. Enforced: `.grok/hooks/repo-context.js` `sanitizeUntrustedText`, `sanitizeGitHubUrl`.
+  - I12 `repo-context.js` strips ANSI/control/bidi characters, bounds lengths, validates GitHub URLs, and wraps external PR metadata in explicit untrusted-data delimiters. Enforced: `templates/grok/hooks/repo-context.js` `sanitizeUntrustedText`, `sanitizeGitHubUrl`.
 - sinks: `symlinkSync`, `rmSync`, `renameSync`, Grok Build `SessionStart` `additionalContext`, agent shell execution.
 
 ### S4 Host & Client Provisioning and Cloudflare Access Control Plane

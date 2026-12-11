@@ -163,12 +163,12 @@ export async function installGrokConfig(targetHome, cfg) {
 
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
-    [".grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
-    [".grok/mcp/workspace-guard.js", join(mcpDir, "workspace-guard.js"), 0o644, false],
-    [".grok/mcp/local-coder.js", join(mcpDir, "local-coder.js"), 0o644, false],
-    [".grok/mcp/multimodal.js", join(mcpDir, "multimodal.js"), 0o644, false],
-    [".grok/mcp/http-transport.js", join(mcpDir, "http-transport.js"), 0o644, false],
-    [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
+    ["templates/grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
+    ["templates/grok/mcp/workspace-guard.js", join(mcpDir, "workspace-guard.js"), 0o644, false],
+    ["templates/grok/mcp/local-coder.js", join(mcpDir, "local-coder.js"), 0o644, false],
+    ["templates/grok/mcp/multimodal.js", join(mcpDir, "multimodal.js"), 0o644, false],
+    ["templates/grok/mcp/http-transport.js", join(mcpDir, "http-transport.js"), 0o644, false],
+    ["templates/grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
     [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],
     ...MCPFS_CLIENT_FILES.map(([f, mode]) => [`apps/mcpfs/client/${f}`, join(mcpfsDir, f), mode, false]),
@@ -177,18 +177,18 @@ export async function installGrokConfig(targetHome, cfg) {
     [".agents/agents/local-coder.md", join(agentsRoot, "agents", "local-coder.md"), 0o644, false],
     [".agents/sync-symlinks.js", join(agentsRoot, "sync-symlinks.js"), 0o755, false],
     ["versions.json", join(grokDir, "versions.json"), 0o644, false],
-    [".grok/hooks/session-start-agent-symlinks.json", join(hooksDir, "session-start-agent-symlinks.json"), 0o644, false],
-    [".grok/hooks/check-versions.js", join(hooksDir, "check-versions.js"), 0o755, false],
-    [".grok/hooks/session-start-versions.json", join(hooksDir, "session-start-versions.json"), 0o644, false],
-    [".grok/hooks/repo-context.js", join(hooksDir, "repo-context.js"), 0o755, false],
-    [".grok/hooks/session-start-repo-context.json", join(hooksDir, "session-start-repo-context.json"), 0o644, false],
-    [".grok/hooks/check-company-setup.js", join(hooksDir, "check-company-setup.js"), 0o755, false],
-    [".grok/hooks/session-start-company-setup.json", join(hooksDir, "session-start-company-setup.json"), 0o644, false],
-    [".grok/statusline.sh", join(grokDir, "statusline.sh"), 0o755, false],
-    [".grok/hooks/statusline-state.sh", join(hooksDir, "statusline-state.sh"), 0o755, false],
-    [".grok/hooks/statusline-state.json", join(hooksDir, "statusline-state.json"), 0o644, false],
-    [".grok/hooks/mcp-telemetry-hook.js", join(hooksDir, "mcp-telemetry-hook.js"), 0o755, false],
-    [".grok/hooks/post-tool-use-mcp-telemetry.json", join(hooksDir, "post-tool-use-mcp-telemetry.json"), 0o644, false],
+    ["templates/grok/hooks/session-start-agent-symlinks.json", join(hooksDir, "session-start-agent-symlinks.json"), 0o644, false],
+    ["templates/grok/hooks/check-versions.js", join(hooksDir, "check-versions.js"), 0o755, false],
+    ["templates/grok/hooks/session-start-versions.json", join(hooksDir, "session-start-versions.json"), 0o644, false],
+    ["templates/grok/hooks/repo-context.js", join(hooksDir, "repo-context.js"), 0o755, false],
+    ["templates/grok/hooks/session-start-repo-context.json", join(hooksDir, "session-start-repo-context.json"), 0o644, false],
+    ["templates/grok/hooks/check-company-setup.js", join(hooksDir, "check-company-setup.js"), 0o755, false],
+    ["templates/grok/hooks/session-start-company-setup.json", join(hooksDir, "session-start-company-setup.json"), 0o644, false],
+    ["templates/grok/statusline.sh", join(grokDir, "statusline.sh"), 0o755, false],
+    ["templates/grok/hooks/statusline-state.sh", join(hooksDir, "statusline-state.sh"), 0o755, false],
+    ["templates/grok/hooks/statusline-state.json", join(hooksDir, "statusline-state.json"), 0o644, false],
+    ["templates/grok/hooks/mcp-telemetry-hook.js", join(hooksDir, "mcp-telemetry-hook.js"), 0o755, false],
+    ["templates/grok/hooks/post-tool-use-mcp-telemetry.json", join(hooksDir, "post-tool-use-mcp-telemetry.json"), 0o644, false],
   ];
 
   const apex = cfg.apex || "acme.example";
@@ -225,7 +225,7 @@ export async function installGrokConfig(targetHome, cfg) {
 
   // Fetch and render ~/.grok/config.toml (with backup on diff)
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
-  if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
+  if (!(await fetchAsset("templates/grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch templates/grok/config.toml");
   let rendered = renderTemplate(readFileSync(cfgTpl, "utf8"));
   if (cfg.omlxPort !== 8000) {
     rendered = rendered.replace("http://127.0.0.1:8000/v1", `http://127.0.0.1:${cfg.omlxPort}/v1`);
@@ -247,6 +247,49 @@ export async function installGrokConfig(targetHome, cfg) {
     say(`Backed up existing ${dstCfg} to ${bak}`);
   }
   writeFileAtomicNoFollow(targetHome, dstCfg, Buffer.from(rendered, "utf8"), 0o600);
+
+  // Render deterministic ~/.pi/agent/mcp.json so Pi sessions share the exact same MCP setup
+  const piAgentDir = join(targetHome, ".pi", "agent");
+  ensureSafeDir(targetHome, piAgentDir);
+  const piMcpServers = {
+    "omlx-local": {
+      command: "/opt/homebrew/bin/bun",
+      args: [
+        join(mcpfsDir, "mcp-proxy.js"),
+        "--app",
+        "omlx-local",
+        "--source",
+        "local-stdio",
+        "--",
+        "/opt/homebrew/bin/bun",
+        join(mcpDir, "omlx-local-mcp.js"),
+      ],
+      exposure: "direct",
+      description: "Local oMLX models, multimodal SystemOne decisions, and Cloudflare eval model routing.",
+    },
+    sem: {
+      command: "/opt/homebrew/bin/sem",
+      args: ["mcp"],
+      exposure: "direct",
+      description: "Ataraxy-Labs/sem entity-level semantic diff, caller graph, impact analysis, and review certificates.",
+    },
+  };
+  const mcpfsShimPath = join(mcpfsDir, "stdio-shim.js");
+  if (cfg.mcpfsEnabled && existsSync(mcpfsShimPath)) {
+    piMcpServers.mcpfs = {
+      command: "/opt/homebrew/bin/bun",
+      args: [mcpfsShimPath],
+      exposure: "direct",
+      description: "Central Cloudflare mcpfs gateway (strict 4-tool Code Mode via broker.sock).",
+    };
+  }
+  const dstPiMcp = join(piAgentDir, "mcp.json");
+  writeFileAtomicNoFollow(
+    targetHome,
+    dstPiMcp,
+    Buffer.from(JSON.stringify({ mcpServers: piMcpServers }, null, 2) + "\n", "utf8"),
+    0o644
+  );
 
   // Record checkout metadata & install repo pre-commit hook when running from a checkout
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, ".git"))) {
@@ -321,6 +364,7 @@ export function verifyGrokConfig(targetHome, omlxPort) {
       "[compat.claude]",
       "[model_providers.omlx]",
       "[mcp_servers.omlx-local]",
+      "[mcp_servers.sem]",
       "[mcp_servers.mcpfs]",
       "Read(~/.agents/mcpfs/oauth*.json)",
       "Bash(*agents/mcpfs/*)",
@@ -332,22 +376,29 @@ export function verifyGrokConfig(targetHome, omlxPort) {
     ];
     const hasUnrendered = /__(HOME|APEX|MCPFS_SUBDOMAIN)__/.test(text);
     if (required.every((r) => text.includes(r)) && !hasUnrendered) {
-      checkPass(`${cfgPath} enforces deterministic lockdown + permissions + statusline + omlx-local & mcpfs MCP entries`);
+      checkPass(`${cfgPath} enforces deterministic lockdown + permissions + statusline + omlx-local, sem & mcpfs MCP entries`);
     } else {
-      checkFail(`${cfgPath} missing required deterministic lockdown, permissions, statusline, mcpfs entries, or contains unrendered placeholders`);
+      checkFail(`${cfgPath} missing required deterministic lockdown, permissions, statusline, MCP entries, or contains unrendered placeholders`);
     }
   } else {
     checkFail(`${cfgPath} missing`);
   }
 
-  if (existsSync(mcpPath) && (statSync(mcpPath).mode & 0o111) !== 0) {
+  const mcpProxyPath = join(targetHome, ".agents", "mcpfs", "mcp-proxy.js");
+  if (
+    existsSync(mcpPath) && (statSync(mcpPath).mode & 0o111) !== 0 &&
+    existsSync(mcpProxyPath) && (statSync(mcpProxyPath).mode & 0o111) !== 0
+  ) {
     const payload =
       JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2024-11-05" } }) + "\n" +
       JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) + "\n";
-    const r = sh([process.execPath, mcpPath], {
-      stdin: new TextEncoder().encode(payload),
-      env: { OMLX_BASE_URL: `http://127.0.0.1:${omlxPort}` },
-    });
+    const r = sh(
+      [process.execPath, mcpProxyPath, "--app", "omlx-local", "--source", "local-stdio", "--", process.execPath, mcpPath],
+      {
+        stdin: new TextEncoder().encode(payload),
+        env: { OMLX_BASE_URL: `http://127.0.0.1:${omlxPort}`, MCPFS_LOCAL_TELEMETRY: "0" },
+      }
+    );
     const lines = r.stdout.trim().split("\n").filter(Boolean);
     let ok = false;
     try {
@@ -356,10 +407,27 @@ export function verifyGrokConfig(targetHome, omlxPort) {
       const names = (r2?.result?.tools || []).map((t) => t.name);
       ok = r1?.result?.serverInfo?.name === "omlx-local" && names.includes("list_local_models") && names.includes("run_local_coder");
     } catch {}
-    if (ok) checkPass(`${mcpPath} passes Bun MCP JSON-RPC initialize & tools/list handshake`);
-    else checkFail(`${mcpPath} failed MCP JSON-RPC handshake`);
+    if (ok) checkPass(`${mcpPath} passes Bun MCP JSON-RPC initialize & tools/list handshake via mcp-proxy.js`);
+    else checkFail(`${mcpPath} failed MCP JSON-RPC handshake via mcp-proxy.js`);
   } else {
-    checkFail(`${mcpPath} missing or not executable`);
+    checkFail(`${mcpPath} or ${mcpProxyPath} missing or not executable`);
+  }
+
+  const piMcpPath = join(targetHome, ".pi", "agent", "mcp.json");
+  if (existsSync(piMcpPath)) {
+    const rawPiMcp = readFileSync(piMcpPath, "utf8");
+    let piOk = false;
+    try {
+      const parsed = JSON.parse(rawPiMcp);
+      piOk =
+        !/__(HOME|APEX|MCPFS_SUBDOMAIN)__/.test(rawPiMcp) &&
+        Boolean(parsed?.mcpServers?.["omlx-local"]?.command) &&
+        Boolean(parsed?.mcpServers?.sem?.command);
+    } catch {}
+    if (piOk) checkPass(`${piMcpPath} configured for Pi sessions (omlx-local, sem${rawPiMcp.includes('"mcpfs"') ? ", mcpfs" : ""})`);
+    else checkFail(`${piMcpPath} invalid JSON, missing omlx-local/sem servers, or contains unrendered placeholders`);
+  } else {
+    checkFail(`${piMcpPath} missing`);
   }
 
   if (existsSync(skillPath)) checkPass(`${skillPath} present`);
