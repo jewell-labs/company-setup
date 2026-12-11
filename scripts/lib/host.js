@@ -158,16 +158,17 @@ export async function verifyHost(cfg) {
   else checkWarn(`${authKeys} still contains static keys`);
 
   if (cfg.withSudo || sh(["sudo", "-n", "true"]).ok) {
-    const t = sh(["sudo", "sshd", "-T"]);
-    if (t.ok && t.stdout.includes("trustedusercakeys /etc/ssh/cloudflare-access-ca.pub") && t.stdout.includes("passwordauthentication no") && !t.stdout.includes("authorizedkeysfile")) {
+    // sshd -T keys are mixed-case on macOS (e.g. "TrustedUserCAKeys"); normalize once so every match is case-insensitive.
+    const effective = t.stdout.toLowerCase();
+    if (t.ok && effective.includes("trustedusercakeys /etc/ssh/cloudflare-access-ca.pub") && effective.includes("passwordauthentication no") && !effective.includes("authorizedkeysfile")) {
       checkPass("Live 'sudo sshd -T' confirms Cloudflare Access CA + PasswordAuthentication no + AuthorizedKeysFile none");
     } else {
       checkFail("Live 'sudo sshd -T' did not match expected certs-only config");
     }
     if (
       t.ok &&
-      new RegExp(`^clientaliveinterval\\s+${wantAliveInt}$`, "m").test(t.stdout) &&
-      new RegExp(`^clientalivecountmax\\s+${wantAliveMax}$`, "m").test(t.stdout)
+      new RegExp(`^clientaliveinterval\\s+${wantAliveInt}\\s*$`, "m").test(effective) &&
+      new RegExp(`^clientalivecountmax\\s+${wantAliveMax}\\s*$`, "m").test(effective)
     ) {
       checkPass(`Live 'sudo sshd -T' confirms ClientAliveInterval ${wantAliveInt} + ClientAliveCountMax ${wantAliveMax}`);
     } else {
