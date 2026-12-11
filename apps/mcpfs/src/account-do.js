@@ -13,7 +13,7 @@ import * as catalog from "./do/catalog.js";
 import { ALARM_INTERVAL_MS, ensureAccountSchema, getCatalogVersion, pruneExpiredRows } from "./do/schema.js";
 import * as sessions from "./do/sessions.js";
 import * as telemetry from "./do/telemetry.js";
-import { sanitizeUntrustedText } from "./security.js";
+import { normalizeCallSource, sanitizeUntrustedText } from "./security.js";
 
 export class McpfsAccount extends DurableObject {
   #redactionCache = null;
@@ -158,11 +158,16 @@ export class McpfsAccount extends DurableObject {
     if (principalKind === "operator") {
       const appFilter = url.searchParams.get("app");
       const machineFilter = url.searchParams.get("machine");
+      const sourceFilter = url.searchParams.get("source");
       const statusFilter = url.searchParams.get("status");
       if (appFilter) tags.push(`app:${sanitizeUntrustedText(appFilter, 64)}`);
       if (machineFilter) tags.push(`machine:${sanitizeUntrustedText(machineFilter, 64)}`);
+      if (sourceFilter) {
+        const normSource = normalizeCallSource(sourceFilter, "");
+        if (normSource) tags.push(`source:${normSource}`);
+      }
       if (statusFilter === "error") tags.push("status:error");
-      if (!appFilter && !machineFilter && statusFilter !== "error") tags.push("all");
+      if (!appFilter && !machineFilter && !sourceFilter && statusFilter !== "error") tags.push("all");
     } else if (machineSessionId) {
       tags.push(`machine:${sanitizeUntrustedText(machineSessionId, 64)}`);
     }

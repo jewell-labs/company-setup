@@ -4,20 +4,15 @@
  *
  * Wraps ANY local stdio MCP server (e.g., `omlx-local`, child-app local MCP servers)
  * to automatically record metadata-only `tools/call` telemetry (`source: "local-stdio"`)
- * to the local `mcpfs` broker (`~/.agents/mcpfs/broker.sock` -> `POST /telemetry`),
- * with local JSONL spooling fallback (`~/.agents/mcpfs/telemetry-local.jsonl`) when
- * offline or when the broker is not running.
- *
- * Keeps wrapped MCP servers (such as `omlx-local-mcp.js`) 100% decoupled from
- * `mcpfs` auth, broker discovery, and telemetry transport.
+ * via `./telemetry.js` (`broker.sock` `POST /telemetry` + I13 local JSONL spool fallback).
  *
  * Usage:
  *   bun mcp-proxy.js --app <app-slug> [--source local-stdio] -- <cmd> [args...]
  */
 
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, statSync } from "node:fs";
-import { homedir, hostname } from "node:os";
-import { basename, join } from "node:path";
+import { hostname } from "node:os";
+import { basename } from "node:path";
+import { classifyClientError, sendLocalTelemetry } from "./telemetry.js";
 
 function parseProxyArgs(argv) {
   let app = "local-mcp";
@@ -28,69 +23,19 @@ function parseProxyArgs(argv) {
 
   for (let i = 0; i < flagArgs.length; i++) {
     const a = flagArgs[i];
-    if (a === "--app" && flagArgs[i + 1]) {
-      app = flagArgs[++i];
-    } else if (a === "--source" && flagArgs[i + 1]) {
-      source = flagArgs[++i];
-    }
+    if (a === "--app" && flagArgs[i + 1]) app = flagArgs[++i];
+    else if (a === "--source" && flagArgs[i + 1]) source = flagArgs[++i];
   }
   return { app, source, cmdArgs };
 }
 
-export function classifyRpcError(resp) {
+function classifyRpcResponseError(resp) {
   const errObj = resp?.error;
-  const text = String(
-    errObj?.message ||
-      (Array.isArray(resp?.result?.content) ? resp.result.content.map((c) => c?.text || "").join(" ") : "") ||
-      ""
-  ).toLowerCase();
-  if (text.includes("timed out") || text.includes("timeout")) return "timeout";
-  if (text.includes("401") || text.includes("403") || text.includes("unauthorized") || text.includes("auth")) return "auth_failed";
-  if (text.includes("429") || text.includes("rate limit")) return "rate_limited";
-  if (text.includes("access denied") || text.includes("disallowed") || text.includes("forbidden")) return "policy_denied";
-  if (errObj?.code === -32602 || text.includes("invalid") || text.includes("required") || text.includes("unknown tool")) return "invalid_args";
-  if (text.includes("http 5")) return "upstream_5xx";
-  if (text.includes("http 4")) return "upstream_4xx";
-  if (text.includes("econnrefused") || text.includes("cannot reach") || text.includes("fetch failed")) return "network";
-  return "internal";
-}
-
-async function emitTelemetryEvent(ev) {
-  if (process.env.MCPFS_LOCAL_TELEMETRY === "0") return;
-  const dir = (process.env.MCPFS_DIR || join(homedir(), ".agents", "mcpfs")).trim();
-  const socketPath = (process.env.MCPFS_BROKER_SOCKET || join(dir, "broker.sock")).trim();
-
-  if (existsSync(socketPath)) {
-    try {
-      if (statSync(socketPath).isSocket()) {
-        const resp = await fetch("http://localhost/telemetry", {
-          unix: socketPath,
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-MCPFS-Broker": "1",
-          },
-          body: JSON.stringify({ events: [ev] }),
-          redirect: "manual",
-          signal: AbortSignal.timeout(400),
-        });
-        if (resp.ok) return;
-      }
-    } catch {
-      // Fall through to local JSONL spool
-    }
-  }
-
-  // Fallback: record locally even if broker is not running
-  try {
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const spoolPath = join(dir, "telemetry-local.jsonl");
-    if (existsSync(spoolPath) && lstatSync(spoolPath).isSymbolicLink()) return;
-    appendFileSync(spoolPath, JSON.stringify(ev) + "\n", { mode: 0o600 });
-    try { chmodSync(spoolPath, 0o600); } catch {}
-  } catch {
-    // Best-effort local recording
-  }
+  if (errObj) return classifyClientError(errObj);
+  const text = Array.isArray(resp?.result?.content)
+    ? resp.result.content.map((c) => c?.text || "").join(" ")
+    : "";
+  return classifyClientError(text);
 }
 
 async function runProxy() {
@@ -112,6 +57,7 @@ async function runProxy() {
   });
 
   const pendingCalls = new Map();
+  const inFlightTelemetry = new Set();
 
   function trackRequestLine(line) {
     const trimmed = line.trim();
@@ -119,9 +65,8 @@ async function runProxy() {
     try {
       const msg = JSON.parse(trimmed);
       if (msg?.method === "tools/call" && msg.id !== undefined && msg.id !== null) {
-        const toolName = String(msg?.params?.name || "unknown").slice(0, 64);
         pendingCalls.set(String(msg.id), {
-          tool: toolName,
+          tool: String(msg?.params?.name || "unknown").slice(0, 64),
           startedAt: performance.now(),
           requestId: crypto.randomUUID(),
         });
@@ -145,7 +90,7 @@ async function runProxy() {
       pendingCalls.delete(key);
 
       const isErr = Boolean(msg.error) || Boolean(msg?.result?.isError);
-      const ev = {
+      const p = sendLocalTelemetry({
         request_id: entry.requestId,
         ts: Date.now(),
         machine_id: machineId,
@@ -155,14 +100,15 @@ async function runProxy() {
         tool: entry.tool,
         source,
         status: isErr ? "error" : "ok",
-        error_class: isErr ? classifyRpcError(msg) : null,
+        error_class: isErr ? classifyRpcResponseError(msg) : null,
         duration_ms: Math.max(0, Math.round(performance.now() - entry.startedAt)),
-      };
-      emitTelemetryEvent(ev).catch(() => {});
+      })
+        .catch(() => {})
+        .finally(() => { inFlightTelemetry.delete(p); });
+      inFlightTelemetry.add(p);
     } catch {}
   }
 
-  // Forward parent stdin -> child stdin while sniffing tools/call requests
   const decoderIn = new TextDecoder();
   let inBuf = "";
   process.stdin.on("data", (chunk) => {
@@ -180,7 +126,6 @@ async function runProxy() {
     try { child.stdin.end(); } catch {}
   });
 
-  // Forward child stdout -> parent stdout while sniffing matching responses
   const decoderOut = new TextDecoder();
   let outBuf = "";
   const reader = child.stdout.getReader();
@@ -201,6 +146,9 @@ async function runProxy() {
   } catch {}
 
   const exitCode = await child.exited;
+  if (inFlightTelemetry.size > 0) {
+    await Promise.race([Promise.allSettled(inFlightTelemetry), Bun.sleep(500)]);
+  }
   process.exit(exitCode);
 }
 

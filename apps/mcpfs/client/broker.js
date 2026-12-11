@@ -10,7 +10,7 @@
  *   - `POST /token/refresh` forces a single-flight refresh (used by `headers-helper.js` / `stdio-shim.js` on HTTP 401).
  */
 
-import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -23,70 +23,13 @@ import {
   validateGatewayUrl,
   writeOAuthStateAtomic,
 } from "./common.js";
+import { appendLocalTelemetrySpool, normalizeLocalTelemetryEvent } from "./telemetry.js";
 
 const EXPIRY_SKEW_MS = 60_000;
 const TELEMETRY_MAX_QUEUE = 500;
 const TELEMETRY_FLUSH_SIZE = 50;
 const TELEMETRY_FLUSH_MS = 3000;
-const TELEMETRY_LOCAL_MAX_BYTES = 2 * 1024 * 1024;
-const ALLOWED_CLIENT_SOURCES = new Set(["local-stdio", "local-http", "remote-direct"]);
-const ALLOWED_ERROR_CLASSES = new Set([
-  "timeout",
-  "auth_failed",
-  "rate_limited",
-  "upstream_5xx",
-  "upstream_4xx",
-  "invalid_args",
-  "network",
-  "policy_denied",
-  "internal",
-]);
-
-function normalizeLocalTelemetryEvent(ev, defaultMachineId) {
-  const rawSource = String(ev?.source || "local-stdio").trim().toLowerCase();
-  const source = ALLOWED_CLIENT_SOURCES.has(rawSource)
-    ? rawSource
-    : rawSource === "local"
-      ? "local-stdio"
-      : "local-stdio";
-  const status = ev?.status === "error" ? "error" : "ok";
-  const rawErr = String(ev?.error_class || "").trim().toLowerCase();
-  const errorClass = status === "error" ? (ALLOWED_ERROR_CLASSES.has(rawErr) ? rawErr : "internal") : null;
-  const rawTs = Number(ev?.ts);
-  const ts = Number.isFinite(rawTs) && rawTs > 0 ? Math.round(rawTs) : Date.now();
-  return {
-    request_id: String(ev?.request_id || crypto.randomUUID()).replace(/[^A-Za-z0-9._:-]/g, "").slice(0, 80) || crypto.randomUUID(),
-    ts,
-    machine_id: String(ev?.machine_id || defaultMachineId || hostname().split(".")[0] || "local").slice(0, 64),
-    worker_id: String(ev?.worker_id || "main").slice(0, 64),
-    repo: String(ev?.repo || "unknown").slice(0, 128),
-    app: String(ev?.app || "unknown").slice(0, 64),
-    tool: String(ev?.tool || "unknown").slice(0, 64),
-    source,
-    status,
-    error_class: errorClass,
-    duration_ms: Math.max(0, Math.min(3_600_000, Math.round(Number(ev?.duration_ms) || 0))),
-  };
-}
-
-function appendLocalTelemetrySpool(dir, events) {
-  if (!events.length) return;
-  try {
-    const spoolPath = join(dir, "telemetry-local.jsonl");
-    if (existsSync(spoolPath)) {
-      const st = lstatSync(spoolPath);
-      if (st.isSymbolicLink()) return;
-      if (st.size > TELEMETRY_LOCAL_MAX_BYTES) {
-        try { renameSync(spoolPath, `${spoolPath}.1`); } catch {}
-      }
-    }
-    const payload = events.map((e) => JSON.stringify(e)).join("\n") + "\n";
-    appendFileSync(spoolPath, payload, { mode: 0o600 });
-    try { chmodSync(spoolPath, 0o600); } catch {}
-  } catch {
-    // Best-effort local spool
-  }
-}
+const TELEMETRY_MAX_BODY_BYTES = 128 * 1024;
 
 export function spawnBrokerDetached(dir = getMcpfsDir(), socketPath = getBrokerSocketPath(dir)) {
   const brokerScript = Bun.fileURLToPath(import.meta.url);
@@ -352,8 +295,12 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
           }
 
           if (req.method === "POST" && url.pathname === "/telemetry") {
+            const rawText = await req.text();
+            if (Buffer.byteLength(rawText, "utf8") > TELEMETRY_MAX_BODY_BYTES) {
+              return Response.json({ error: "Payload too large" }, { status: 413 });
+            }
             let body = null;
-            try { body = await req.json(); } catch {}
+            try { body = JSON.parse(rawText); } catch {}
             const list = Array.isArray(body?.events) ? body.events : body && typeof body === "object" ? [body] : [];
             const accepted = enqueueTelemetry(list);
             return Response.json({ ok: true, accepted });

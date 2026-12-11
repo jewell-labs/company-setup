@@ -315,6 +315,7 @@
     const qs = new URLSearchParams();
     if (state.filters.machine) qs.set("machine", state.filters.machine);
     if (state.filters.app) qs.set("app", state.filters.app);
+    if (state.filters.source) qs.set("source", state.filters.source);
     if (state.filters.status === "error") qs.set("status", "error");
     const wsUrl = proto + "//" + location.host + "/api/events" + (qs.toString() ? "?" + qs.toString() : "");
 
@@ -336,9 +337,17 @@
           if (msg.type === "hello" && msg.catalog_version) {
             document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;
           } else if (msg.type === "call.recorded" && msg.call) {
-            state.activityRows.unshift(msg.call);
-            if (state.activityRows.length > 200) state.activityRows.length = 200;
-            renderActivity();
+            const c = msg.call;
+            const matches =
+              (!state.filters.machine || c.machine_id === state.filters.machine) &&
+              (!state.filters.app || c.app === state.filters.app) &&
+              (!state.filters.source || c.source === state.filters.source) &&
+              (!state.filters.status || c.status === state.filters.status);
+            if (matches) {
+              state.activityRows.unshift(c);
+              if (state.activityRows.length > 200) state.activityRows.length = 200;
+              renderActivity();
+            }
             scheduleStatsRefresh();
           } else if (msg.type === "catalog.changed") {
             if (msg.catalog_version) document.getElementById("catalog-version").textContent = "catalog v" + msg.catalog_version;

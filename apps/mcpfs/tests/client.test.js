@@ -394,6 +394,50 @@ export default async function calcTax(args: { subtotal: number; rate: number }):
     rmSync(join(repoDir, ".agents", "tools", "escape.ts"));
   });
 
+  test("broker POST /telemetry + mcp-proxy.js record local-stdio calls to broker & JSONL spool", async () => {
+    const proxyScript = join(import.meta.dir, "..", "client", "mcp-proxy.js");
+    const mockMcp = join(tmpRoot, "mock-stdio-mcp.js");
+    writeFileSync(
+      mockMcp,
+      `const rl = await new Response(Bun.stdin.stream()).text();
+for (const line of rl.split("\\n")) {
+  if (!line.trim()) continue;
+  const msg = JSON.parse(line);
+  if (msg.method === "tools/call") {
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result: { content: [{ type: "text", text: "pong" }], isError: false } }) + "\\n");
+  }
+}
+`,
+      "utf8"
+    );
+
+    const env = { MCPFS_DIR: mcpfsDir, MCPFS_BROKER_SOCKET: socketPath };
+    const proxyRes = await spawnCollect(
+      [process.execPath, proxyScript, "--app", "demo-local", "--source", "local-stdio", "--", process.execPath, mockMcp],
+      {
+        env,
+        stdin: JSON.stringify({ jsonrpc: "2.0", id: 7, method: "tools/call", params: { name: "ping", arguments: {} } }) + "\n",
+      }
+    );
+    expect(proxyRes.exitCode, `mcp-proxy stderr: ${proxyRes.stderr}`).toBe(0);
+    const rpcReply = JSON.parse(proxyRes.stdout.trim());
+    expect(rpcReply.result.content[0].text).toBe("pong");
+
+    await Bun.sleep(100);
+    const recentResp = await fetch("http://localhost/telemetry/recent?limit=10", {
+      unix: socketPath,
+      headers: { "X-MCPFS-Broker": "1" },
+    });
+    expect(recentResp.status).toBe(200);
+    const recent = await recentResp.json();
+    expect(recent.events.some((e) => e.app === "demo-local" && e.tool === "ping" && e.source === "local-stdio")).toBe(true);
+
+    const spoolPath = join(mcpfsDir, "telemetry-local.jsonl");
+    expect(existsSync(spoolPath)).toBe(true);
+    const spoolLines = readFileSync(spoolPath, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(spoolLines.some((e) => e.app === "demo-local" && e.tool === "ping" && e.source === "local-stdio")).toBe(true);
+  });
+
   test("logout revokes session on gateway, stops broker, and deletes oauth.json", async () => {
     const env = { MCPFS_DIR: mcpfsDir, MCPFS_BROKER_SOCKET: socketPath };
     const logoutRes = await spawnCollect([process.execPath, CLI_SCRIPT, "logout"], { env });

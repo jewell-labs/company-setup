@@ -45,6 +45,7 @@ export const CORE_RULE_FILES = [
 
 export const MCPFS_CLIENT_FILES = [
   ["common.js", 0o644],
+  ["telemetry.js", 0o644],
   ["broker.js", 0o755],
   ["headers-helper.js", 0o755],
   ["stdio-shim.js", 0o755],
@@ -162,7 +163,6 @@ export async function installGrokConfig(targetHome, cfg) {
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
     [".grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
-    [".grok/mcp/telemetry.js", join(mcpDir, "telemetry.js"), 0o644, false],
     [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
     [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],

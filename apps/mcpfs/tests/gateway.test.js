@@ -552,8 +552,9 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
       headers: authHeaders,
       body: JSON.stringify({
         events: [
-          { request_id: "loc-1", app: "omlx-local", tool: "run_local_coder", status: "ok", duration_ms: 42 },
-          { request_id: "loc-2", ts: farFutureTs, app: "omlx-local", tool: "list_local_models", status: "ok", duration_ms: 8 },
+          { request_id: "loc-1", app: "omlx-local", tool: "run_local_coder", source: "local-stdio", status: "ok", duration_ms: 42 },
+          { request_id: "loc-2", ts: farFutureTs, app: "omlx-local", tool: "list_local_models", source: "remote-gateway", status: "ok", duration_ms: 8 },
+          { request_id: "dir-1", app: "user-Cloudflare", tool: "whoami", source: "remote-direct", status: "ok", duration_ms: 95 },
         ],
       }),
     });
@@ -563,17 +564,26 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     expect((await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: authHeaders })).status).toBe(403);
     expect((await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: authHeaders })).status).toBe(403);
 
-    // 5. Verify stats rollups (local_first_pct + total_calls) & activity feed (metadata-only, clamped ts) as operator
+    // 5. Verify stats rollups (local_first_pct + total_calls) & activity feed (metadata-only, clamped ts, source filtering) as operator
     const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: opHeaders })).json();
-    expect(stats.total_calls).toBeGreaterThanOrEqual(5);
+    expect(stats.total_calls).toBeGreaterThanOrEqual(6);
+    // Spoofed remote-gateway on /api/telemetry/batch is clamped to local-stdio, so 2 local + 1 remote-direct
     expect(stats.local_calls).toBe(2);
     expect(stats.local_first_pct).toBeGreaterThan(0);
 
     const activity = await (await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: opHeaders })).json();
-    expect(activity.calls.length).toBeGreaterThanOrEqual(5);
+    expect(activity.calls.length).toBeGreaterThanOrEqual(6);
     expect(activity.calls[0].id).toMatch(/^act_[0-9A-Za-z]{22}$/);
     expect("payload" in activity.calls[0]).toBe(false);
     expect(activity.calls.every((c) => c.ts <= Date.now() + 5 * 60_000)).toBe(true);
+
+    const localOnly = await (await fetch(`${BASE_URL}/api/activity?source=local-stdio&limit=10`, { headers: opHeaders })).json();
+    expect(localOnly.calls.length).toBe(2);
+    expect(localOnly.calls.every((c) => c.source === "local-stdio")).toBe(true);
+
+    const directOnly = await (await fetch(`${BASE_URL}/api/activity?source=remote-direct&limit=10`, { headers: opHeaders })).json();
+    expect(directOnly.calls.length).toBe(1);
+    expect(directOnly.calls[0].app).toBe("user-Cloudflare");
 
     // Confirm WS received pong + live call.recorded events
     await Bun.sleep(150);
