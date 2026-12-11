@@ -316,13 +316,17 @@ async function cmdLogin(flags) {
   }
 
   let code;
+  let timeoutId;
   try {
     code = await Promise.race([
       callbackPromise,
-      new Promise((_, rej) => setTimeout(() => rej(new Error("OAuth login timed out after 5 minutes")), 5 * 60 * 1000)),
+      new Promise((_, rej) => {
+        timeoutId = setTimeout(() => rej(new Error("OAuth login timed out after 5 minutes")), 5 * 60 * 1000);
+      }),
     ]);
   } finally {
-    cbServer.stop(true);
+    clearTimeout(timeoutId);
+    cbServer.stop();
   }
 
   const tokResp = await fetch(`${gatewayOrigin}/oauth/token`, {
