@@ -4,20 +4,22 @@ Standard for consuming the central Cloudflare `mcpfs` gateway (`mcp.<company.ape
 
 ```mermaid
 flowchart TD
-  Need[Agent Needs Tool] --> Scope{Local-only or Remote/App?}
-  Scope -->|Local-only stdio| Local[omlx-local or sem mcp\nZero cloud hop; opt-in local telemetry]
-  Scope -->|Company / Child App| Gateway[POST https://mcp.<apex>/mcp\nStrict 4-Tool Code Mode]
-  Gateway --> Auth[Harness headers_helper / stdio-shim\n-> ~/.agents/mcpfs/broker.sock 0600]
+  Need[Agent Needs Tool] --> Scope{Tool Origin}
+  Scope -->|Local stdio| Local[mcp-proxy.js -> omlx-local / app MCP\nRecords local-stdio via broker.sock]
+  Scope -->|Direct remote MCP| Direct[Harness PostToolUse hook\nRecords remote-direct via broker.sock]
+  Scope -->|Company / Child App| Gateway[POST https://mcp.<apex>/mcp\nStrict 4-Tool Code Mode remote-gateway]
+  Gateway --> Auth[headers_helper / stdio-shim\n-> ~/.agents/mcpfs/broker.sock 0600]
   Gateway --> Mode{Tool Mode}
   Mode -->|remote-http| Remote[Public HTTPS Worker / SaaS\nVault creds + host allowlist]
   Mode -->|bundled-ts| Dyn[Zero-egress Dynamic Worker\nglobalOutbound: null]
 ```
 
-## 1. Consuming Tools (Strict 4-Tool Code Mode)
+## 1. Consuming Tools & Universal Telemetry
 
 - `POST https://mcp.<company.apex>/mcp` exposes **only** `search_tools`, `describe_tool`, `call_tool`, and `run_code`. Never emit dynamic native tool lists (`tools/list_changed`).
 - Prefer `search_tools` → `describe_tool` before calling; use `run_code` (`mcpfs.<app>.<tool>(args)`) to compose multi-tool workflows inside an ephemeral zero-egress Dynamic Worker (`globalOutbound: null`).
-- Keep `omlx-local` (with opt-in fire-and-forget local telemetry, disableable via `MCPFS_LOCAL_TELEMETRY=0`) and `sem mcp` (100% unwrapped) as local `stdio://` servers.
+- Keep local MCP servers (`omlx-local`, child-app local MCPs) 100% decoupled from `mcpfs` auth/telemetry by wrapping stdio servers with `~/.agents/mcpfs/mcp-proxy.js` (`source: "local-stdio"`); direct remote MCPs are recorded automatically via `.grok/hooks/mcp-telemetry-hook.js` (`source: "remote-direct"`). All local events spool to `~/.agents/mcpfs/telemetry-local.jsonl` (`0600`) and batch to `/api/telemetry/batch` via `broker.sock` (disableable via `MCPFS_LOCAL_TELEMETRY=0`).
+- Every recorded call carries an allowlisted `source` (`remote-gateway`, `remote-direct`, `local-stdio`, `local-http`) and strict `error_class` enum — zero prompts or payloads.
 
 ## 2. Zero-Keychain Machine OAuth 2.1
 

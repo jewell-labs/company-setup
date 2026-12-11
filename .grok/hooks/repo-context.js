@@ -50,9 +50,13 @@ function parseWorktrees(porcelain, currentTop) {
 }
 
 function sanitizeUntrustedText(value, maxLen = 100) {
+  // oxlint-disable-next-line no-control-regex
+  const ansiRe = /\x1b\[[0-9;?]*[ -/]*[@-~]/g;
+  // oxlint-disable-next-line no-control-regex
+  const ctrlRe = /[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g;
   const cleaned = String(value ?? "")
-    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, "")
-    .replace(/[\x00-\x1f\x7f\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, " ")
+    .replace(ansiRe, "")
+    .replace(ctrlRe, " ")
     .replace(/\s+/g, " ")
     .trim();
   return cleaned.length > maxLen ? `${cleaned.slice(0, maxLen - 1)}…` : cleaned;

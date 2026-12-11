@@ -29,8 +29,9 @@ flowchart TD
 - Edit agent rules, skills, subagents, and instructions **only** in `.agents/` (repo) or `~/.agents/` (global) — never inside symlinked harness directories (`.grok/`, `.claude/`, `.pi/`, `.cursor/`).
 - Every rule file under `.agents/rules/` must stay concise (~40–55 lines) and include a compact Mermaid flowchart (`<= 15` lines) showing its core decision forks.
 
-## 3. Git & PR Discipline
+## 3. Modularity, Git & PR Discipline
 
+- Keep modules focused and cohesive: decompose files before they pass ~500–600 lines (hard ceiling `< 1,000` lines), separate concerns cleanly, and reuse canonical security/utility helpers instead of copy-pasting them across apps.
 - Work in isolated `git worktree` / ephemeral branches; never push directly to `main`/`master` or use `git stash` or raw `--force`/`-f` (use `git push --atomic --force-with-lease --force-if-includes`).
 
 ## 4. Security, Secrets & Local-First Delegation

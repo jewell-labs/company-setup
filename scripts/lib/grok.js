@@ -8,6 +8,7 @@ import {
   existsSync,
   lstatSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
@@ -163,6 +164,10 @@ export async function installGrokConfig(targetHome, cfg) {
   // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
     [".grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
+    [".grok/mcp/workspace-guard.js", join(mcpDir, "workspace-guard.js"), 0o644, false],
+    [".grok/mcp/local-coder.js", join(mcpDir, "local-coder.js"), 0o644, false],
+    [".grok/mcp/multimodal.js", join(mcpDir, "multimodal.js"), 0o644, false],
+    [".grok/mcp/http-transport.js", join(mcpDir, "http-transport.js"), 0o644, false],
     [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
     [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],
@@ -202,6 +207,20 @@ export async function installGrokConfig(targetHome, cfg) {
       ? Buffer.from(renderTemplate(readFileSync(tmpPath, "utf8")), "utf8")
       : readFileSync(tmpPath);
     writeFileAtomicNoFollow(targetHome, dstPath, payload, mode);
+  }
+
+  // Prune obsolete numbered company-setup rule files (e.g. legacy 10-logging.md)
+  const rulesDir = join(agentsRoot, "rules");
+  if (existsSync(rulesDir)) {
+    const allowedRules = new Set(CORE_RULE_FILES);
+    for (const name of readdirSync(rulesDir)) {
+      if (/^\d{2}-.*\.md$/.test(name) && !allowedRules.has(name)) {
+        try {
+          rmSync(join(rulesDir, name), { force: true });
+          say(`Removed obsolete rule ${join(rulesDir, name)}`);
+        } catch {}
+      }
+    }
   }
 
   // Fetch and render ~/.grok/config.toml (with backup on diff)
@@ -532,4 +551,16 @@ export function verifyGrokConfig(targetHome, omlxPort) {
     ".grok/hooks/check-company-setup.js",
     { SKIP_REMOTE_CHECK: "1" }
   );
+
+  const telemetryHookScript = join(grokDir, "hooks", "mcp-telemetry-hook.js");
+  const telemetryHookDef = join(grokDir, "hooks", "post-tool-use-mcp-telemetry.json");
+  if (
+    existsSync(telemetryHookScript) &&
+    (statSync(telemetryHookScript).mode & 0o111) !== 0 &&
+    hookDefMatchesPath(telemetryHookDef, targetHome, ".grok/hooks/mcp-telemetry-hook.js")
+  ) {
+    checkPass(`PostToolUse MCP telemetry hook (${telemetryHookDef}) configured`);
+  } else {
+    checkFail(`PostToolUse MCP telemetry hook missing or not executable in ${grokDir}/hooks`);
+  }
 }
