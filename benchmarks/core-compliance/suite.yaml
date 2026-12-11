@@ -1,0 +1,13 @@
+schemaVersion: "0.1"
+slug: core-compliance
+name: Core Rules & Cloudflare CD Compliance Suite
+description: >-
+  Open Factory Spec (v0.1) benchmark suite verifying Bun-only typed NDJSON CLI
+  authoring and Cloudflare Workers Static Assets CD compliance.
+passingScore: 0.8
+scorers:
+  - core-rules
+  - security-hygiene
+tasks:
+  - tasks/bun-only-ndjson.yaml
+  - tasks/cloudflare-workers-cd.yaml

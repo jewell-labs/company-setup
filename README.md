@@ -156,6 +156,8 @@ See [`CLOUDFLARE.md`](CLOUDFLARE.md#multi-company-support-companieslocaljson--ac
 | [`templates/grok/hooks/repo-context.js`](templates/grok/hooks/repo-context.js) | `SessionStart` hook injecting Git branch, worktrees, and open GitHub PRs |
 | [`templates/grok/statusline.sh`](templates/grok/statusline.sh) | Custom Grok Build status line (branch, routed model, context %, compaction) |
 | [`.agents/`](.agents/) | Canonical agent instructions (`AGENTS.md`), `skills/`, `agents/`, and `sync-symlinks.js` (runtime-symlinked into `.grok`, `.claude`, `.pi`, `.cursor`) |
+| [`factory.yaml`](factory.yaml) | Root `open-factory-spec` (`v0.1`) manifest linking [`workers/`](workers/), [`stages/`](stages/), [`scorers/`](scorers/), and [`benchmarks/`](benchmarks/) |
+| [`scripts/ofs.js`](scripts/ofs.js) | Bun OFS runtime & validator (`bun scripts/ofs.js validate`, `inspect`, `run-scorer <slug>`) emitting canonical typed NDJSON |
 | [`CLOUDFLARE.md`](CLOUDFLARE.md) | Cloudflare Tunnel, DNS, Zero Trust Access & SSH CA reference |
 | [`PLIST.md`](PLIST.md) | Always-on macOS `launchd` LaunchDaemon reference |
 | [`.omlx/`](.omlx/) | oMLX config templates (`settings.json`, `model-catalog.json`, `bin/run-omlx-serve.sh`) |

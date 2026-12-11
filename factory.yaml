@@ -1,0 +1,120 @@
+schemaVersion: "0.1"
+name: company-setup
+description: >-
+  Open Factory Spec (v0.1) manifest for company-setup — Bun-only autonomous
+  coding workers, isolated git worktrees, independent security-audit review,
+  local oMLX routing, and central mcpfs 4-tool Code Mode.
+
+codeForges:
+  - id: github-primary
+    type: github
+    baseUrl: https://github.com
+    protocol: https
+    default: true
+  - id: cloudflare-artifacts
+    type: git-http
+    baseUrl: https://artifacts.acme.example
+    protocol: https
+    default: false
+
+repositories:
+  - id: company-setup
+    forge: github-primary
+    path: your-org/company-setup
+    defaultBranch: main
+    isolation: git-worktree
+
+secrets:
+  - name: CLOUDFLARE_API_TOKEN
+    source: keychain
+    description: Scoped Cloudflare API token for Workers CD and Access management
+  - name: GITHUB_TOKEN
+    source: gh-cli
+    description: GitHub token for PR creation, status checks, and review automation
+  - name: OMLX_API_KEY
+    source: env
+    description: Loopback API key for local oMLX inference and SystemOne scoring
+
+mcpServers:
+  mcpfs:
+    transport: streamable-http
+    url: https://mcp.acme.example/mcp
+    mode: code-mode-4-tool
+    auth:
+      mode: oauth-broker
+      brokerSocket: __HOME__/.agents/mcpfs/broker.sock
+    description: Central company mcpfs gateway (search_tools, describe_tool, call_tool, run_code)
+  omlx-local:
+    transport: stdio
+    command:
+      - /opt/homebrew/bin/bun
+      - __HOME__/.grok/mcp/omlx-local-mcp.js
+    scope: local-only
+    description: Local Apple Silicon oMLX models, local-coder delegation, and SystemOne decisions
+  sem:
+    transport: stdio
+    command:
+      - sem
+      - mcp
+    scope: local-only
+    description: Semantic Git diff, caller graph, and impact analysis
+
+networkPolicy:
+  defaultAction: deny
+  allowHosts:
+    - github.com
+    - api.github.com
+    - api.cloudflare.com
+    - mcp.acme.example
+    - 127.0.0.1
+  allowLoopbackPorts:
+    - 8000
+  denyPrivateRanges: true
+  allowRedirects: false
+
+workerDefaults:
+  runtime: bun
+  isolation: git-worktree
+  pushPolicy: "--atomic --force-with-lease --force-if-includes"
+  maxRepairRounds: 3
+  timeoutMinutes: 30
+  outputFormat: ndjson
+
+scorerDefaults:
+  passingScore: 0.8
+  timeoutSeconds: 120
+  outputFormat: ndjson
+
+blueprint:
+  foreman: foreman
+  stages:
+    - slug: implement
+      kind: worker
+      worker: implement
+      stageFile: stages/implement.md
+      scorers:
+        - core-rules
+      next: review
+    - slug: review
+      kind: worker
+      worker: review
+      stageFile: stages/review.md
+      scorers:
+        - core-rules
+        - security-hygiene
+      maxRounds: 3
+      onFail: implement
+      next: human-merge-gate
+    - slug: human-merge-gate
+      kind: human-gate
+      requiresApproval: true
+      description: >-
+        Human review and merge approval gate. Agents never push directly to
+        main/master or cut git tags/releases unilaterally.
+
+x-company-setup:
+  runtime: bun
+  rulesDir: .agents/rules
+  mcpfsManifest: .agents/mcpfs.json
+  preCommitScript: scripts/pre-commit-check.js
+  omlxEndpoint: http://127.0.0.1:8000/v1

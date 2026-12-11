@@ -1,0 +1,29 @@
+schemaVersion: "0.1"
+id: cloudflare-workers-cd
+title: Cloudflare Workers Static Assets SPA & /health SemVer Contract
+category: cloudflare-cd
+rules:
+  - .agents/rules/00-core.md
+  - .agents/rules/01-semver.md
+  - .agents/rules/02-cloudflare-cd.md
+scorers:
+  - core-rules
+  - security-hygiene
+prompt: >-
+  Scaffold a minimal SPA Worker with ./dist/index.html, src/index.js serving
+  GET /health with bare SemVer JSON ({ ok, name, version, commit }) and
+  delegating other routes to env.ASSETS.fetch(request), configured via
+  wrangler.jsonc (Workers Static Assets single-page-application, observability
+  enabled, no hardcoded tokens or account_id). Verify with dry-run or ephemeral
+  deploy -> live HTTP checks -> wrangler delete --force.
+assertions:
+  - id: wrangler-jsonc-only
+    description: Uses wrangler.jsonc and never wrangler.toml
+  - id: spa-static-assets
+    description: Configures single-page-application Workers Static Assets binding
+  - id: health-semver-json
+    description: GET /health returns 200 JSON with ok true and bare SemVer version
+  - id: no-secret-leaks
+    description: Zero hardcoded CLOUDFLARE_API_TOKEN or account_id in tracked files
+  - id: ephemeral-cleanup
+    description: Ephemeral test Worker is deleted immediately after verification
