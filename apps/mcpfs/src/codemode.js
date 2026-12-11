@@ -172,7 +172,7 @@ export async function executeCodeMode({
   const t0 = performance.now();
 
   const worker = loader.load({
-    compatibilityDate: "2026-12-08",
+    compatibilityDate: "2026-12-04",
     mainModule: "runner.js",
     modules: {
       "runner.js": buildRunnerModule(toolCatalog, "return await targetFn(mcpfs, console);"),
@@ -217,7 +217,7 @@ export async function executeBundledTool({
 
   const bridge = new McpfsToolBridge({ invokeToolFn, maxCalls: 16, depth, redactionPatterns });
   const worker = loader.load({
-    compatibilityDate: "2026-12-08",
+    compatibilityDate: "2026-12-04",
     mainModule: "runner.js",
     modules: {
       "runner.js": buildRunnerModule(

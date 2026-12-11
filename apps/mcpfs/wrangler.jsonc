@@ -2,7 +2,7 @@
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "acme-mcpfs",
   "main": "src/index.js",
-  "compatibility_date": "2026-12-08",
+  "compatibility_date": "2026-12-04",
   "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "workers_dev": false,
   "preview_urls": false,
@@ -50,5 +50,14 @@
       "binding": "ARTIFACTS",
       "namespace": "mcpfs"
     }
-  ]
+  ],
+  "queues": {
+    "consumers": [
+      {
+        "queue": "mcpfs-artifacts-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 5
+      }
+    ]
+  }
 }

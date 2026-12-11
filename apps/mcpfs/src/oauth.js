@@ -203,6 +203,18 @@ function tokenResponse(requestId, res, accessTtl) {
   );
 }
 
+export function handleOAuthProtectedResourceMetadata(request, requestId) {
+  const origin = new URL(request.url).origin;
+  return Response.json(
+    {
+      resource: `${origin}/mcp`,
+      authorization_servers: [origin],
+      bearer_methods_supported: ["header"],
+    },
+    { headers: { "X-Request-Id": requestId } }
+  );
+}
+
 export function handleOAuthMetadata(request, requestId) {
   const origin = new URL(request.url).origin;
   return Response.json(
@@ -215,6 +227,7 @@ export function handleOAuthMetadata(request, requestId) {
       grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
+      authorization_response_iss_parameter_supported: true,
     },
     { headers: { "X-Request-Id": requestId } }
   );
@@ -312,6 +325,7 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
     const cb = new URL(redirectUri);
     cb.searchParams.set("code", issued.code);
     if (state) cb.searchParams.set("state", state);
+    cb.searchParams.set("iss", new URL(request.url).origin);
 
     return new Response(null, { status: 302, headers: { Location: cb.href, "Cache-Control": "no-store", "X-Request-Id": requestId } });
   }

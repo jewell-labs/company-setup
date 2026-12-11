@@ -249,3 +249,95 @@ export async function handleSystemOneDecide(request, env, cors) {
     cors
   );
 }
+
+const MCP_PROTOCOL_VERSION = "2024-11-05";
+
+export const EVALS_MCP_TOOLS = [
+  {
+    name: "get_routing_summary",
+    description: "Fetch live local-vs-cloud model routing recommendations from the evals-bench Worker.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        category: { type: "string", description: "Optional task category filter (e.g. scoped_edit, code_review)." },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export async function handleMcpRequest(request, env, hubStub, cors, requestId) {
+  const extraHeaders = { "X-Request-Id": requestId };
+  const ct = (request.headers.get("content-type") || "").toLowerCase();
+  if (!ct.startsWith("application/json")) {
+    return json({ error: "Content-Type must be application/json" }, 415, cors, extraHeaders);
+  }
+
+  const parsed = await readBoundedJson(request, MAX_INGEST_BYTES);
+  if (!parsed.ok) {
+    return parsed.status === 413
+      ? json({ error: parsed.error }, 413, cors, extraHeaders)
+      : json({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } }, 400, cors, extraHeaders);
+  }
+
+  const msg = parsed.data;
+  const reqId = msg?.id;
+  const method = String(msg?.method || "");
+  const params = msg?.params && typeof msg.params === "object" ? msg.params : {};
+
+  if (reqId === undefined || reqId === null) {
+    return new Response(null, { status: 202, headers: { ...cors, ...extraHeaders } });
+  }
+
+  const ok = (result) => json({ jsonrpc: "2.0", id: reqId, result }, 200, cors, extraHeaders);
+  const rpcErr = (code, message) => json({ jsonrpc: "2.0", id: reqId, error: { code, message } }, 200, cors, extraHeaders);
+
+  if (method === "initialize") {
+    return ok({
+      protocolVersion: params.protocolVersion || MCP_PROTOCOL_VERSION,
+      capabilities: { tools: { listChanged: false } },
+      serverInfo: { name: env?.WORKER_NAME || "evals-bench", version: env?.APP_VERSION || "0.1.0" },
+    });
+  }
+
+  if (method === "ping") return ok({});
+  if (method === "tools/list") return ok({ tools: EVALS_MCP_TOOLS });
+
+  if (method !== "tools/call") {
+    return rpcErr(-32601, `Method not found: ${method}`);
+  }
+
+  const toolName = String(params.name || "");
+  const args = params.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
+
+  if (toolName !== "get_routing_summary") {
+    return rpcErr(-32602, `Unknown tool: ${toolName}`);
+  }
+
+  if (args.category !== undefined && typeof args.category !== "string") {
+    return ok({
+      content: [{ type: "text", text: "Invalid argument: category must be a string" }],
+      isError: true,
+    });
+  }
+
+  const summaryUrl = new URL("https://evals-hub/internal/routing-summary");
+  if (args.category && args.category.trim()) {
+    summaryUrl.searchParams.set("category", args.category.trim());
+  }
+
+  const summaryResp = await hubStub.fetch(summaryUrl.href, { headers: { "X-Request-Id": requestId } });
+  if (!summaryResp.ok) {
+    return ok({
+      content: [{ type: "text", text: `Failed to fetch routing summary (HTTP ${summaryResp.status})` }],
+      isError: true,
+    });
+  }
+
+  const summary = await summaryResp.json();
+  return ok({
+    content: [{ type: "text", text: JSON.stringify(summary, null, 2) }],
+    structuredContent: summary,
+    isError: false,
+  });
+}
