@@ -3,7 +3,7 @@
  * and multi-company `access` mode.
  */
 
-import { chmodSync, closeSync, constants as fsConstants, existsSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
@@ -51,15 +51,23 @@ const ZSH_RESERVED_WORDS = new Set([
   "test", "eval", "exec", "source", "ssh", "tmux",
 ]);
 
-function assertNoSymlinkPath(dirPath, filePath) {
-  if (existsSync(dirPath) && lstatSync(dirPath).isSymbolicLink()) {
-    die(`Refusing to write inside symlinked home directory: ${dirPath}`);
+function lstatOrNull(p) {
+  try {
+    return lstatSync(p);
+  } catch (err) {
+    if (err && err.code === "ENOENT") return null;
+    throw err;
   }
-  if (existsSync(filePath)) {
-    const st = lstatSync(filePath);
-    if (st.isSymbolicLink() || !st.isFile()) {
-      die(`Refusing to overwrite non-regular/symlinked file: ${filePath}`);
-    }
+}
+
+function assertNoSymlinkPath(dirPath, filePath) {
+  const dirSt = lstatOrNull(dirPath);
+  if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
+    die(`Refusing to write inside symlinked/non-directory path: ${dirPath}`);
+  }
+  const fileSt = lstatOrNull(filePath);
+  if (fileSt && (fileSt.isSymbolicLink() || !fileSt.isFile())) {
+    die(`Refusing to overwrite non-regular/symlinked file: ${filePath}`);
   }
 }
 
@@ -68,6 +76,7 @@ function writeRegularFileNoFollow(filePath, content, mode = 0o644) {
   const fd = openSync(filePath, flags, mode);
   try {
     writeFileSync(fd, content, "utf8");
+    fchmodSync(fd, mode);
   } finally {
     closeSync(fd);
   }
@@ -80,8 +89,8 @@ function validateShellAliasName(targetHost) {
 }
 
 function validateTmuxSession(tmuxSession) {
-  if (!/^[A-Za-z0-9._-]+$/.test(String(tmuxSession || ""))) {
-    die(`Invalid tmux session name '${tmuxSession}' (expected alphanumeric, dot, underscore, or hyphen).`);
+  if (!/^[A-Za-z0-9_][A-Za-z0-9._-]*$/.test(String(tmuxSession || ""))) {
+    die(`Invalid tmux session name '${tmuxSession}' (must start with alphanumeric/underscore and contain only alphanumeric, dot, underscore, or hyphen).`);
   }
 }
 
@@ -119,6 +128,10 @@ export function installHostShellAlias(targetHost, tmuxSession = "main", targetHo
   assertNoSymlinkPath(targetHome, zshrcPath);
   const startMarker = `# >>> company-setup:shell-alias:${targetHost} >>>`;
   const endMarker = `# <<< company-setup:shell-alias:${targetHost} <<<`;
+  const remoteTmuxCmd = [
+    `command ssh -t -- ${targetHost}`,
+    `'sh -c '\\''PATH=/opt/homebrew/bin:/usr/local/bin:$PATH; if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s "$1"; else exec "\${SHELL:-/bin/sh}" -l; fi'\\'' _ '"'$session'"`,
+  ].join(" ");
   const block = `${startMarker}
 unalias -- ${targetHost} 2>/dev/null || true
 ${targetHost}() {
@@ -129,12 +142,12 @@ ${targetHost}() {
   else
     local session="\${1:-${tmuxSession}}"
     case "$session" in
-      ""|*[!A-Za-z0-9._-]*)
+      ""|-*|*[!A-Za-z0-9._-]*)
         echo "Invalid tmux session name: $session" >&2
         return 1
         ;;
     esac
-    command ssh -t -- ${targetHost} "sh -c 'PATH=/opt/homebrew/bin:/usr/local/bin:\\$PATH; if command -v tmux >/dev/null 2>&1; then exec tmux new-session -A -s -- \"\\$1\"; else exec \"\${SHELL:-/bin/sh}\" -l; fi' _ '\${session}'"
+    ${remoteTmuxCmd}
   fi
 }
 ${endMarker}`;
@@ -211,9 +224,13 @@ export function configureSshClientPeer(
   const fqdn = `${targetHost}.${apex}`;
   const sshDir = join(targetHome, ".ssh");
   const cfgPath = join(sshDir, "config");
+  const homeSt = lstatOrNull(targetHome);
+  if (homeSt && (homeSt.isSymbolicLink() || !homeSt.isDirectory())) {
+    die(`Refusing to write inside symlinked/non-directory home: ${targetHome}`);
+  }
+  assertNoSymlinkPath(sshDir, cfgPath);
   mkdirSync(sshDir, { recursive: true });
   chmodSync(sshDir, 0o700);
-  assertNoSymlinkPath(sshDir, cfgPath);
 
   section(`Updating ~/.ssh/config for ${targetHost} (${fqdn}${lanFallback ? ` + LAN ${lanHost}` : ""})${forwardOmlx ? ` + oMLX LocalForward (${omlxPort})` : ""}`);
 
@@ -272,7 +289,7 @@ ${endMarker}`;
     if (/^(Host|Match)\s+/i.test(stripped)) {
       inConflict = false;
       const mHost = stripped.match(/^Host\s+(.+)$/i);
-      const mMatch = stripped.match(/^Match\s+.*\bhost\s+([^\s]+)/i);
+      const mMatch = stripped.match(/^Match\s+.*\b(?:original)?host\s+([^\s]+)/i);
       if (mHost && mHost[1].split(/\s+/).some((p) => p === targetHost || p === fqdn)) inConflict = true;
       else if (mMatch && mMatch[1].split(",").some((p) => p === targetHost || p === fqdn)) inConflict = true;
       if (inConflict) {
@@ -316,25 +333,24 @@ ${endMarker}`;
     if (existsSync(cfgPath)) {
       const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
       const bak = join(sshDir, `config.bak-${ts}`);
-      writeFileSync(bak, orig, "utf8");
-      chmodSync(bak, 0o600);
+      assertNoSymlinkPath(sshDir, bak);
+      writeRegularFileNoFollow(bak, orig, 0o600);
       say(`Backed up existing ~/.ssh/config to ${bak}`);
     }
     if (commentedAny) say(`Commented out conflicting unmanaged Host/Match stanza for ${targetHost}/${fqdn}`);
-    writeFileSync(cfgPath, newText, "utf8");
-    chmodSync(cfgPath, 0o600);
+    writeRegularFileNoFollow(cfgPath, newText, 0o600);
     say(`Updated ${cfgPath}`);
   }
 
   const binDir = join(targetHome, ".local", "bin");
-  mkdirSync(binDir, { recursive: true });
   const logoutScript = join(binDir, `${targetHost}-ssh-logout`);
-  writeFileSync(
+  assertNoSymlinkPath(binDir, logoutScript);
+  mkdirSync(binDir, { recursive: true });
+  writeRegularFileNoFollow(
     logoutScript,
     `#!/bin/sh\nset -e\nrm -f "$HOME/.cloudflared/${fqdn}"* "$HOME/.cloudflared/${team}.cloudflareaccess.com"*\necho "Logged out of Access for ${fqdn}. Next ssh ${targetHost} will open a browser."\n`,
-    "utf8"
+    0o755
   );
-  chmodSync(logoutScript, 0o755);
 
   if (shellAlias) {
     installHostShellAlias(targetHost, tmuxSession, targetHome);
