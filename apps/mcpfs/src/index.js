@@ -538,6 +538,7 @@ export default {
           wsUrl.pathname = "/events";
           const wsHeaders = new Headers(request.headers);
           wsHeaders.set("x-internal-session-id", principal.machine_id);
+          wsHeaders.set("x-internal-principal-kind", principal.kind);
           return await stub.fetch(new Request(wsUrl.href, { headers: wsHeaders }));
         }
 
@@ -642,11 +643,17 @@ export default {
         }
 
         if (url.pathname === "/api/stats" && request.method === "GET") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to view org-wide stats" }, 403);
+          }
           const windowHours = Number(url.searchParams.get("window_hours")) || 24;
           return jsonResponse(requestId, await stub.getStats({ windowHours }));
         }
 
         if (url.pathname === "/api/activity" && request.method === "GET") {
+          if (principal.kind !== "operator") {
+            return jsonResponse(requestId, { error: "Operator authorization required to view org-wide activity" }, 403);
+          }
           return jsonResponse(
             requestId,
             await stub.getActivity({
@@ -703,37 +710,48 @@ export default {
     const service = env?.APP_NAME || "mcpfs";
     const stub = getAccountStub(env);
 
+    const pinnedRepo = String(env?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
+    const pinnedRef = String(env?.ARTIFACTS_CATALOG_REF || "refs/heads/main").trim();
+
     for (const msg of batch.messages) {
       try {
         const ev = msg.body || {};
+        const eventRepo = String(ev.payload?.repo || "").trim();
+        const eventRef = String(ev.payload?.ref || "").trim();
         logJson("info", requestId, service, "Received Artifacts push event", {
           eventType: ev.type || "cf.artifacts.repo.pushed",
-          ref: ev.payload?.ref || "",
+          repo: eventRepo,
+          ref: eventRef,
           after: ev.payload?.after || "",
         });
-        // 1. Direct structured write-through envelope
-        if (ev.app && Array.isArray(ev.tools)) {
-          await stub.syncApp({ app: ev.app, manifest: ev.manifest || {}, tools: ev.tools });
-        } else {
-          // 2. Native cf.artifacts.repo.pushed event -> load full snapshot from ARTIFACTS binding (or inline payload.snapshot)
-          const repoName = ev.payload?.repo || "mcpfs-catalog";
-          const ref = ev.payload?.after || ev.payload?.ref || "main";
-          const snapshot =
-            ev.payload?.snapshot && typeof ev.payload.snapshot === "object"
-              ? ev.payload.snapshot
-              : await loadSnapshotFromBinding(env.ARTIFACTS, repoName, ref);
-          if (snapshot) {
-            const res = await reconcileArtifactsCatalog({
-              stub,
-              snapshot,
-              pruneMissing: Boolean(ev.payload?.prune_missing ?? true),
-            });
-            logJson("info", requestId, service, "Artifacts queue projection applied", {
-              syncedCount: res.synced.length,
-              deletedCount: res.deleted.length,
-              errorCount: res.errors.length,
-            });
-          }
+
+        // Strict fail-closed pinning: reconcile ONLY default-branch pushes on the configured catalog repo
+        if (eventRepo !== pinnedRepo || eventRef !== pinnedRef) {
+          logJson("info", requestId, service, "Ignored non-catalog or non-default-branch Artifacts push", {
+            repo: eventRepo,
+            ref: eventRef,
+            expectedRepo: pinnedRepo,
+            expectedRef: pinnedRef,
+          });
+          msg.ack();
+          continue;
+        }
+
+        const snapshot =
+          ev.payload?.snapshot && typeof ev.payload.snapshot === "object"
+            ? ev.payload.snapshot
+            : await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, ev.payload?.after || "main");
+        if (snapshot) {
+          const res = await reconcileArtifactsCatalog({
+            stub,
+            snapshot,
+            pruneMissing: Boolean(ev.payload?.prune_missing ?? true),
+          });
+          logJson("info", requestId, service, "Artifacts queue projection applied", {
+            syncedCount: res.synced.length,
+            deletedCount: res.deleted.length,
+            errorCount: res.errors.length,
+          });
         }
         msg.ack();
       } catch (err) {

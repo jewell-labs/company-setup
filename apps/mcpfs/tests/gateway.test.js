@@ -545,29 +545,35 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     expect(egressJson.result.isError).toBe(true);
     expect(egressJson.result.structuredContent.error_class).toBe("policy_denied");
 
-    // 4. Local omlx-local telemetry batch ingest
+    // 4. Local omlx-local telemetry batch ingest (including far-future timestamp that MUST be clamped)
+    const farFutureTs = Date.now() + 365 * 24 * 3_600_000;
     const telResp = await fetch(`${BASE_URL}/api/telemetry/batch`, {
       method: "POST",
       headers: authHeaders,
       body: JSON.stringify({
         events: [
           { request_id: "loc-1", app: "omlx-local", tool: "run_local_coder", status: "ok", duration_ms: 42 },
-          { request_id: "loc-2", app: "omlx-local", tool: "list_local_models", status: "ok", duration_ms: 8 },
+          { request_id: "loc-2", ts: farFutureTs, app: "omlx-local", tool: "list_local_models", status: "ok", duration_ms: 8 },
         ],
       }),
     });
     expect(telResp.status).toBe(200);
 
-    // 5. Verify stats rollups (local_first_pct + total_calls) & activity feed (metadata-only)
-    const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: authHeaders })).json();
+    // Machine Bearer token cannot read org-wide stats or activity (403)
+    expect((await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: authHeaders })).status).toBe(403);
+    expect((await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: authHeaders })).status).toBe(403);
+
+    // 5. Verify stats rollups (local_first_pct + total_calls) & activity feed (metadata-only, clamped ts) as operator
+    const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: opHeaders })).json();
     expect(stats.total_calls).toBeGreaterThanOrEqual(5);
     expect(stats.local_calls).toBe(2);
     expect(stats.local_first_pct).toBeGreaterThan(0);
 
-    const activity = await (await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: authHeaders })).json();
+    const activity = await (await fetch(`${BASE_URL}/api/activity?limit=10`, { headers: opHeaders })).json();
     expect(activity.calls.length).toBeGreaterThanOrEqual(5);
     expect(activity.calls[0].id).toMatch(/^act_[0-9A-Za-z]{22}$/);
     expect("payload" in activity.calls[0]).toBe(false);
+    expect(activity.calls.every((c) => c.ts <= Date.now() + 5 * 60_000)).toBe(true);
 
     // Confirm WS received pong + live call.recorded events
     await Bun.sleep(150);
@@ -584,7 +590,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     await Bun.sleep(150);
     expect(closeCode).toBe(4401);
 
-    const postRevoke = await fetch(`${BASE_URL}/api/stats`, { headers: authHeaders });
+    const postRevoke = await fetch(`${BASE_URL}/api/apps`, { headers: authHeaders });
     expect(postRevoke.status).toBe(401);
   });
 });

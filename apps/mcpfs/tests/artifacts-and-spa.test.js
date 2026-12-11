@@ -224,8 +224,8 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
     expect(callResp.result.structuredContent.recommended.model).toBe("qwen3.5-9b-4bit");
     expect(callResp.result.structuredContent.recommended.tier).toBe("local");
 
-    // Verify GET /api/stats returns exact 5 latency buckets for Phase 5 histogram
-    const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: authHeaders })).json();
+    // Verify GET /api/stats returns exact 5 latency buckets for Phase 5 histogram (operator authorized)
+    const stats = await (await fetch(`${BASE_URL}/api/stats?window_hours=24`, { headers: opHeaders })).json();
     expect(stats.buckets).toBeDefined();
     const bucketSum =
       stats.buckets.le10 + stats.buckets.le50 + stats.buckets.le200 + stats.buckets.le1000 + stats.buckets.gt1000;

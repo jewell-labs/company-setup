@@ -460,6 +460,7 @@ async function toolRunLocalCoder(args) {
 const DENIED_SECRET_DIRS = [
   join(homedir(), ".ssh"),
   join(homedir(), ".grok"),
+  join(homedir(), ".agents", "mcpfs"),
   join(homedir(), ".omlx"),
   join(homedir(), ".aws"),
   join(homedir(), ".gnupg"),
@@ -469,7 +470,7 @@ const DENIED_SECRET_DIRS = [
 ];
 
 const DENIED_SECRET_BASENAME_RE =
-  /^(\.env(\..+)?|.*\.local\..+|.*\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|id_(rsa|ed25519|ecdsa)(\.pub)?)$/i;
+  /^(\.env(\..+)?|.*\.local\..+|.*\.(pem|key|p12|pfx)|\.netrc|\.git-credentials|oauth.*\.json|id_(rsa|ed25519|ecdsa)(\.pub)?)$/i;
 
 function isSubpath(parent, child) {
   return child === parent || child.startsWith(parent + sep);

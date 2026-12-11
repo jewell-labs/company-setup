@@ -286,6 +286,16 @@ export class McpfsAccount extends DurableObject {
     return { ok: true, machine_id: machineId, access_token: accessToken, refresh_token: refreshToken };
   }
 
+  #isEmailAllowed(email) {
+    const allowed = String(this.env?.ALLOWED_EMAILS || "")
+      .split(",")
+      .map((e) => e.trim().toLowerCase())
+      .filter(Boolean);
+    if (allowed.length === 0) return false;
+    const clean = String(email || "").trim().toLowerCase();
+    return Boolean(clean) && allowed.some((a) => timingSafeEqualStr(a, clean));
+  }
+
   async rotateRefreshToken({ refreshToken, accessTtlSecs, refreshTtlSecs }) {
     const sql = this.ctx.storage.sql;
     // Compute all hashes BEFORE touching SQLite so the read + reuse check + CAS update
@@ -324,6 +334,12 @@ export class McpfsAccount extends DurableObject {
       const session = rows[0];
       if (session.revoked || session.refresh_expires_at < now) {
         outcome = { ok: false, error: "Machine session revoked or refresh token expired" };
+        return;
+      }
+      if (!this.#isEmailAllowed(session.email)) {
+        revokedMachineId = session.machine_id;
+        sql.exec("UPDATE machine_sessions SET revoked = 1 WHERE machine_id = ?", revokedMachineId);
+        outcome = { ok: false, error: "Operator email is no longer in ALLOWED_EMAILS" };
         return;
       }
 
@@ -374,6 +390,10 @@ export class McpfsAccount extends DurableObject {
     const session = rows[0];
     const now = Date.now();
     if (session.revoked || session.access_expires_at < now) return null;
+    if (!this.#isEmailAllowed(session.email)) {
+      this.revokeMachine(session.machine_id);
+      return null;
+    }
     sql.exec("UPDATE machine_sessions SET last_used_at = ? WHERE machine_id = ?", now, session.machine_id);
     return {
       machine_id: session.machine_id,
@@ -652,10 +672,15 @@ export class McpfsAccount extends DurableObject {
     const sql = this.ctx.storage.sql;
     const written = [];
 
+    const now = Date.now();
+    const minTs = now - 24 * 3_600_000;
+    const maxTs = now + 5 * 60_000;
+
     this.ctx.storage.transactionSync(() => {
       for (const ev of capped) {
         const id = generatePrefixedId("act", 22);
-        const ts = Number.isFinite(Number(ev.ts)) ? Number(ev.ts) : Date.now();
+        const rawTs = Number(ev.ts);
+        const ts = Number.isFinite(rawTs) && rawTs >= minTs && rawTs <= maxTs ? Math.round(rawTs) : now;
         const requestId = sanitizeUntrustedText(ev.request_id || "SYSTEM", 80);
         const machineId = sanitizeUntrustedText(ev.machine_id || "unknown", 64);
         const workerId = sanitizeUntrustedText(ev.worker_id || "main", 64);
@@ -762,7 +787,9 @@ export class McpfsAccount extends DurableObject {
 
   getStats({ windowHours = 24 } = {}) {
     const hours = Math.max(1, Math.min(24 * 365, Number(windowHours) || 24));
-    const sinceBucket = Math.floor((Date.now() - hours * 3_600_000) / 3_600_000) * 3_600_000;
+    const now = Date.now();
+    const currentBucket = Math.floor(now / 3_600_000) * 3_600_000;
+    const sinceBucket = Math.floor((now - hours * 3_600_000) / 3_600_000) * 3_600_000;
     const sql = this.ctx.storage.sql;
 
     const totals = sql
@@ -778,35 +805,39 @@ export class McpfsAccount extends DurableObject {
            COALESCE(SUM(b_le200), 0) AS b_le200,
            COALESCE(SUM(b_le1000), 0) AS b_le1000,
            COALESCE(SUM(b_gt1000), 0) AS b_gt1000
-         FROM call_stats_hourly WHERE hour_bucket >= ?`,
-        sinceBucket
+         FROM call_stats_hourly WHERE hour_bucket >= ? AND hour_bucket <= ?`,
+        sinceBucket,
+        currentBucket
       )
       .one();
 
     const byApp = sql
       .exec(
         `SELECT app, source, SUM(calls) AS calls, SUM(errors) AS errors, SUM(duration_sum) AS duration_sum
-         FROM call_stats_hourly WHERE hour_bucket >= ?
+         FROM call_stats_hourly WHERE hour_bucket >= ? AND hour_bucket <= ?
          GROUP BY app, source ORDER BY calls DESC LIMIT 50`,
-        sinceBucket
+        sinceBucket,
+        currentBucket
       )
       .toArray();
 
     const byMachine = sql
       .exec(
         `SELECT machine_id, SUM(calls) AS calls, SUM(errors) AS errors
-         FROM call_stats_hourly WHERE hour_bucket >= ?
+         FROM call_stats_hourly WHERE hour_bucket >= ? AND hour_bucket <= ?
          GROUP BY machine_id ORDER BY calls DESC LIMIT 50`,
-        sinceBucket
+        sinceBucket,
+        currentBucket
       )
       .toArray();
 
     const topTools = sql
       .exec(
         `SELECT app, tool, source, SUM(calls) AS calls, SUM(errors) AS errors, SUM(duration_sum) AS duration_sum
-         FROM call_stats_hourly WHERE hour_bucket >= ?
+         FROM call_stats_hourly WHERE hour_bucket >= ? AND hour_bucket <= ?
          GROUP BY app, tool, source ORDER BY calls DESC LIMIT 25`,
-        sinceBucket
+        sinceBucket,
+        currentBucket
       )
       .toArray();
 
@@ -869,15 +900,21 @@ export class McpfsAccount extends DurableObject {
 
       const tags = [];
       const machineSessionId = request.headers.get("x-internal-session-id") || "";
+      const principalKind = request.headers.get("x-internal-principal-kind") || "machine";
       if (machineSessionId) tags.push(`session:${sanitizeUntrustedText(machineSessionId, 64)}`);
 
-      const appFilter = url.searchParams.get("app");
-      const machineFilter = url.searchParams.get("machine");
-      const statusFilter = url.searchParams.get("status");
-      if (appFilter) tags.push(`app:${sanitizeUntrustedText(appFilter, 64)}`);
-      if (machineFilter) tags.push(`machine:${sanitizeUntrustedText(machineFilter, 64)}`);
-      if (statusFilter === "error") tags.push("status:error");
-      if (!appFilter && !machineFilter && statusFilter !== "error") tags.push("all");
+      if (principalKind === "operator") {
+        const appFilter = url.searchParams.get("app");
+        const machineFilter = url.searchParams.get("machine");
+        const statusFilter = url.searchParams.get("status");
+        if (appFilter) tags.push(`app:${sanitizeUntrustedText(appFilter, 64)}`);
+        if (machineFilter) tags.push(`machine:${sanitizeUntrustedText(machineFilter, 64)}`);
+        if (statusFilter === "error") tags.push("status:error");
+        if (!appFilter && !machineFilter && statusFilter !== "error") tags.push("all");
+      } else if (machineSessionId) {
+        // Machine Bearer tokens are strictly confined to their own machine's call events (never "all" or other machines)
+        tags.push(`machine:${sanitizeUntrustedText(machineSessionId, 64)}`);
+      }
 
       this.ctx.acceptWebSocket(server, tags.slice(0, 10));
       server.send(
