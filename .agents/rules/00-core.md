@@ -34,6 +34,7 @@ flowchart TD
 ## 3. Git & PR Discipline
 
 - Work in isolated `git worktree` / ephemeral branches and submit changes via the configured Forge/Queue adapter (see `03-parallel-workers.md`).
+- **Never use `git stash`** (blocked by permission policy); use isolated `git worktree`s, ephemeral branches, or WIP commits instead so work is never hidden or lost.
 - Never push directly to `main`/`master` or use destructive `--force`/`-f` pushes (use `--atomic --force-with-lease --force-if-includes`).
 
 ## 4. Security & Secrets

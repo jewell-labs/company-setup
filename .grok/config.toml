@@ -84,7 +84,6 @@ allow = [
   "Bash(git commit *)",
   "Bash(git rebase *)",
   "Bash(git cherry-pick *)",
-  "Bash(git stash*)",
   "Bash(git push *)",
 
   # GitHub CLI: read PRs/issues/CI, create/update/comment/review PRs
@@ -176,6 +175,8 @@ deny = [
   "Bash(git reset --hard*)",
   "Bash(git clean -fd*)",
   "Bash(git branch -D *)",
+  "Bash(git stash*)",
+  "Bash(git stash)",
   "Bash(gh repo delete*)",
 
   # Destructive / remote-pipe shell
