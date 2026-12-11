@@ -46,15 +46,25 @@ import { fetchBrokerHeaders } from "./headers-helper.js";
 const APP_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,47}$/;
 const TOOL_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
 const MAX_BUNDLED_TOOL_BYTES = 64 * 1024;
+// Mirrors apps/mcpfs/src/security.js (client bundle is standalone; keep in sync).
 const APEX_PLACEHOLDER_RE = /__apex__/gi;
+const APEX_PLACEHOLDER_TEST_RE = /__apex__/i;
 const APEX_URL_STRUCTURE_RE =
   /^https:\/\/([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)*)\.__APEX__(?::\d{1,5})?(?:[/?#].*)?$/;
 const APEX_SENTINEL = ".apex-placeholder.invalid";
 
+function hasApexPlaceholderSignal(trimmed) {
+  if (APEX_PLACEHOLDER_TEST_RE.test(trimmed)) return true;
+  try {
+    return APEX_PLACEHOLDER_TEST_RE.test(new URL(trimmed).href);
+  } catch {
+    return false;
+  }
+}
+
 export function validateApexTemplateUrl(rawUrl) {
   const trimmed = String(rawUrl || "").trim();
-  const matches = trimmed.match(APEX_PLACEHOLDER_RE);
-  if (!matches) {
+  if (!hasApexPlaceholderSignal(trimmed)) {
     let u;
     try { u = new URL(trimmed); } catch {
       throw new Error("Invalid upstream URL");
@@ -64,6 +74,7 @@ export function validateApexTemplateUrl(rawUrl) {
     }
     return { url: u.href, hasPlaceholder: false };
   }
+  const matches = trimmed.match(APEX_PLACEHOLDER_RE) || [];
   if (matches.length !== 1 || matches[0] !== "__APEX__" || !APEX_URL_STRUCTURE_RE.test(trimmed)) {
     throw new Error("Invalid __APEX__ placeholder placement; must be https://<subdomain>.__APEX__/...");
   }
@@ -75,7 +86,7 @@ export function validateApexTemplateUrl(rawUrl) {
     throw new Error("Upstream URL must use https:// without embedded credentials");
   }
   const labelPrefix = u.hostname.slice(0, -APEX_SENTINEL.length);
-  if (!labelPrefix || APEX_PLACEHOLDER_RE.test(labelPrefix) || APEX_PLACEHOLDER_RE.test(`${u.pathname}${u.search}${u.hash}`)) {
+  if (!labelPrefix || APEX_PLACEHOLDER_TEST_RE.test(labelPrefix) || APEX_PLACEHOLDER_TEST_RE.test(`${u.pathname}${u.search}${u.hash}`)) {
     throw new Error("Invalid __APEX__ placeholder placement");
   }
   return { url: trimmed, hasPlaceholder: true };

@@ -209,7 +209,31 @@ describe("security primitives & invariants", () => {
       expect(() => renderApexUrl(u, "acme.example"), `render should reject ${u}`).toThrow();
     }
 
-    for (const badApex of ["", "localhost", "127.0.0.1", "foo.internal", "__APEX__.com"]) {
+    for (const badApex of ["", "localhost", "127.0.0.1", "foo.internal", "__APEX__.com", "127.1", "10.1", "0177.0.0.1"]) {
+      expect(() => renderApexUrl("https://bench.__APEX__/mcp", badApex), `bad apex ${badApex}`).toThrow();
+    }
+  });
+
+  test("__APEX__ placeholder cannot hide behind percent-encoding or fullwidth Unicode (Worker & CLI parity)", () => {
+    const evasions = [
+      "https://bench.__%41PEX__/mcp",
+      "https://bench.%5f%5fAPEX%5f%5f/mcp",
+      "https://bench.__\uff21PEX__/mcp",
+      "https://bench.__APE%58__/mcp",
+    ];
+    for (const u of evasions) {
+      expect(() => validateApexTemplateUrl(u), `worker should reject ${u}`).toThrow();
+      expect(() => cliValidateApexTemplateUrl(u), `cli should reject ${u}`).toThrow();
+      expect(() => renderApexUrl(u, "acme.example"), `render should reject ${u}`).toThrow();
+    }
+  });
+
+  test("__APEX__ rendering is stateless across calls and rejects numeric/shorthand apex hosts", () => {
+    // Repeated .test() on a global regex used to alternate results via lastIndex.
+    for (let i = 0; i < 4; i++) {
+      expect(renderApexUrl("https://bench.__APEX__/mcp", "acme.example")).toBe("https://bench.acme.example/mcp");
+    }
+    for (const badApex of ["127.1", "10.1", "0177.0.0.1", "2130706433"]) {
       expect(() => renderApexUrl("https://bench.__APEX__/mcp", badApex), `bad apex ${badApex}`).toThrow();
     }
   });
