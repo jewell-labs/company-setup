@@ -5,7 +5,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "/opt/homebrew/bin/bun __HOME__/.grok/hooks/repo-context.js",
+            "command": "/opt/homebrew/bin/bun \"$HOME/.grok/hooks/repo-context.js\"",
             "timeout": 5
           }
         ]
