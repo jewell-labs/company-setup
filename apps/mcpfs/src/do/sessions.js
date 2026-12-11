@@ -24,7 +24,7 @@ export async function createConsentCsrf(sql, email) {
   return raw;
 }
 
-export async function issueAuthCode(sql, { email, csrfToken, clientId, redirectUri, codeChallenge, machineName }) {
+export async function issueAuthCode(sql, { email, csrfToken, clientId, redirectUri, codeChallenge, machineName, scopes = "" }) {
   const csrfHash = await sha256Hex(csrfToken);
   const rows = sql.exec("SELECT email, expires_at FROM oauth_csrf WHERE token_hash = ?", csrfHash).toArray();
   if (rows.length === 0) return { ok: false, error: "Invalid or expired CSRF token" };
@@ -36,14 +36,15 @@ export async function issueAuthCode(sql, { email, csrfToken, clientId, redirectU
   const code = randomToken(32);
   const codeHash = await sha256Hex(code);
   sql.exec(
-    `INSERT INTO oauth_codes (code_hash, email, client_id, redirect_uri, code_challenge, machine_name, expires_at, used)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+    `INSERT INTO oauth_codes (code_hash, email, client_id, redirect_uri, code_challenge, machine_name, scopes, expires_at, used)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
     codeHash,
     String(email).toLowerCase(),
     sanitizeUntrustedText(clientId, 64),
     String(redirectUri),
     String(codeChallenge),
     sanitizeUntrustedText(machineName, 64),
+    String(scopes || ""),
     Date.now() + 5 * 60 * 1000
   );
   return { ok: true, code };
@@ -78,10 +79,11 @@ export async function exchangeAuthCode(
   const accessHash = await sha256Hex(accessToken);
   const refreshHash = await sha256Hex(refreshToken);
 
+  const scopeStr = String(row.scopes || "");
   sql.exec(
     `INSERT INTO machine_sessions
-     (machine_id, machine_name, email, access_hash, access_expires_at, refresh_hash, prev_refresh_hash, refresh_expires_at, revoked, created_at, last_used_at)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?)`,
+     (machine_id, machine_name, email, access_hash, access_expires_at, refresh_hash, prev_refresh_hash, refresh_expires_at, revoked, scopes, created_at, last_used_at)
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, 0, ?, ?, ?)`,
     machineId,
     row.machine_name,
     row.email,
@@ -89,12 +91,13 @@ export async function exchangeAuthCode(
     now + accessTtlSecs * 1000,
     refreshHash,
     now + refreshTtlSecs * 1000,
+    scopeStr,
     now,
     now
   );
 
   broadcast({ type: "session.created", machine_id: machineId, machine_name: row.machine_name, ts: now }, ["all"]);
-  return { ok: true, machine_id: machineId, access_token: accessToken, refresh_token: refreshToken };
+  return { ok: true, machine_id: machineId, access_token: accessToken, refresh_token: refreshToken, scope: scopeStr };
 }
 
 export async function rotateRefreshToken(
@@ -175,7 +178,13 @@ export async function rotateRefreshToken(
       Math.max(Number(session.refresh_expires_at) || 0, now + refreshTtlSecs * 1000)
     );
 
-    outcome = { ok: true, machine_id: session.machine_id, access_token: newAccess, refresh_token: newRefresh };
+    outcome = {
+      ok: true,
+      machine_id: session.machine_id,
+      access_token: newAccess,
+      refresh_token: newRefresh,
+      scope: String(session.scopes || ""),
+    };
   });
 
   if (revokedMachineId) onRevokeMachine(revokedMachineId);
@@ -196,10 +205,12 @@ export async function verifyAccessToken(sql, env, rawToken, onRevokeMachine) {
     return null;
   }
   sql.exec("UPDATE machine_sessions SET last_used_at = ? WHERE machine_id = ?", now, session.machine_id);
+  const scopes = String(session.scopes || "").trim().split(/\s+/).filter(Boolean);
   return {
     machine_id: session.machine_id,
     machine_name: session.machine_name,
     email: session.email,
+    scopes,
   };
 }
 

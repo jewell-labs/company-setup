@@ -22,6 +22,7 @@ import {
   handleOAuthProtectedResourceMetadata,
   handleOAuthRevoke,
   handleOAuthToken,
+  hasScope,
   resolveAuthenticatedOperatorEmail,
 } from "./oauth.js";
 import {
@@ -31,7 +32,6 @@ import {
   logJson,
   normalizeCallSource,
   readJsonBody,
-  timingSafeEqualStr,
 } from "./security.js";
 
 export { McpfsAccount } from "./account-do.js";
@@ -46,17 +46,19 @@ function jsonResponse(requestId, payload, status = 200, extraHeaders = {}) {
 }
 
 async function authenticateRequest(request, env, stub) {
-  const configuredAdmin = String(env?.MCPFS_ADMIN_TOKEN || "").trim();
-  const providedAdmin = (request.headers.get("x-mcpfs-admin-token") || "").trim();
-  if (configuredAdmin && providedAdmin && timingSafeEqualStr(providedAdmin, configuredAdmin)) {
-    return { ok: true, kind: "operator", authMethod: "admin_token", machine_id: "operator-cli", machine_name: "operator-cli", email: "operator-cli" };
-  }
-
   const authHdr = request.headers.get("authorization") || "";
   if (authHdr.toLowerCase().startsWith("bearer ")) {
     const session = await stub.verifyAccessToken(authHdr.slice(7).trim());
     if (session) {
-      return { ok: true, kind: "machine", authMethod: "bearer", machine_id: session.machine_id, machine_name: session.machine_name, email: session.email };
+      return {
+        ok: true,
+        kind: "machine",
+        authMethod: "bearer",
+        machine_id: session.machine_id,
+        machine_name: session.machine_name,
+        email: session.email,
+        scopes: Array.isArray(session.scopes) ? session.scopes : [],
+      };
     }
     return { ok: false, status: 401, error: "Invalid, expired, or revoked Bearer access token" };
   }
@@ -91,6 +93,17 @@ function guardOperator(request, principal, url, { action, mutate = false, requir
     return { ok: false, status: 403, error: `Operator authorization required to ${action}` };
   }
   return mutate ? checkMutationGuards(request, principal, url, { requireJson }) : { ok: true };
+}
+
+function guardCatalogWrite(request, principal, url, { requireJson = true } = {}) {
+  if (principal.kind !== "operator" && !hasScope(principal, "catalog:write")) {
+    return {
+      ok: false,
+      status: 403,
+      error: "catalog:write scope required; run: bun ~/.agents/mcpfs/mcpfs-cli.js login --catalog-write",
+    };
+  }
+  return checkMutationGuards(request, principal, url, { requireJson });
 }
 
 async function handleApiRequest(request, env, stub, principal, url, requestId, service, t0) {
@@ -155,7 +168,7 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
   }
 
   if (pathname === "/api/apps/sync" && method === "POST") {
-    const guard = guardOperator(request, principal, url, { action: "sync apps", mutate: true, requireJson: true });
+    const guard = guardCatalogWrite(request, principal, url, { requireJson: true });
     if (!guard.ok) return jsonResponse(requestId, { error: guard.error }, guard.status);
     const body = await readJsonBody(request, 512 * 1024);
     if (!body.ok) return jsonResponse(requestId, { error: body.error }, body.status);
@@ -175,7 +188,7 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
   }
 
   if (pathname === "/api/artifacts/sync" && method === "POST") {
-    const guard = guardOperator(request, principal, url, { action: "reconcile catalog", mutate: true, requireJson: true });
+    const guard = guardCatalogWrite(request, principal, url, { requireJson: true });
     if (!guard.ok) return jsonResponse(requestId, { error: guard.error }, guard.status);
     const body = await readJsonBody(request, 1024 * 1024);
     if (!body.ok) return jsonResponse(requestId, { error: body.error }, body.status);

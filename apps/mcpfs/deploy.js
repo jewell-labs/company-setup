@@ -150,6 +150,8 @@ async function ensureMcpfsAccessApps({ token, accountId, fqdn, company, emails, 
     `${fqdn}/oauth/revoke`,
     `${fqdn}/mcp`,
     `${fqdn}/api/telemetry/batch`,
+    `${fqdn}/api/apps/sync`,
+    `${fqdn}/api/artifacts/sync`,
   ];
   const bypassPolicies = [
     {

@@ -25,6 +25,32 @@ import {
 
 export { parseAllowedEmails };
 
+export const ALLOWED_SCOPES = new Set(["catalog:write"]);
+
+export function parseScopes(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return { ok: true, scopes: [], scopeString: "" };
+  const parts = trimmed.split(/\s+/).filter(Boolean);
+  const scopes = [];
+  const seen = new Set();
+  for (const s of parts) {
+    if (!ALLOWED_SCOPES.has(s)) {
+      return { ok: false, error: `Unknown scope: ${s}` };
+    }
+    if (!seen.has(s)) {
+      seen.add(s);
+      scopes.push(s);
+    }
+  }
+  return { ok: true, scopes, scopeString: scopes.join(" ") };
+}
+
+export function hasScope(principal, scope) {
+  if (!principal || !principal.ok) return false;
+  if (principal.kind === "operator") return true;
+  return Array.isArray(principal.scopes) && principal.scopes.includes(scope);
+}
+
 const MAX_OAUTH_BODY_BYTES = 16 * 1024;
 const JWKS_CACHE_TTL_MS = 5 * 60 * 1000;
 const TEAM_DOMAIN_RE = /^[a-z0-9][a-z0-9.-]{1,126}\.cloudflareaccess\.com$/i;
@@ -203,6 +229,7 @@ function tokenResponse(requestId, res, accessTtl) {
       expires_in: accessTtl,
       refresh_token: res.refresh_token,
       machine_id: res.machine_id,
+      scope: typeof res.scope === "string" ? res.scope : "",
     },
     { headers: { "Cache-Control": "no-store", Pragma: "no-cache", "X-Request-Id": requestId } }
   );
@@ -258,6 +285,7 @@ export async function handleOAuthAuthorize(request, env, stub, requestId) {
     const state = sanitizeUntrustedText(q.get("state") || "", 128);
     const codeChallenge = q.get("code_challenge") || "";
     const machineName = sanitizeUntrustedText(q.get("machine_name") || "unnamed-machine", 64);
+    const parsedScope = parseScopes(q.get("scope") || "");
 
     if (q.get("response_type") !== "code") return oauthError(requestId, "unsupported_response_type", "response_type must be code");
     if (!isAllowedLoopbackRedirect(redirectUri)) {
@@ -266,9 +294,15 @@ export async function handleOAuthAuthorize(request, env, stub, requestId) {
     if (q.get("code_challenge_method") !== "S256" || !/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
       return oauthError(requestId, "invalid_request", "PKCE S256 code_challenge is required");
     }
+    if (!parsedScope.ok) {
+      return oauthError(requestId, "invalid_scope", parsedScope.error, 400);
+    }
 
     const redirectOrigin = new URL(redirectUri).origin;
     const csrfToken = await stub.createConsentCsrf(auth.email);
+    const scopeNotice = parsedScope.scopes.includes("catalog:write")
+      ? `\n  <p>Requested permission: publish child-app catalog (<code>catalog:write</code>)</p>`
+      : "";
     const html = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Authorize Machine — mcpfs</title>
 <style>body{font-family:system-ui,sans-serif;background:#0b0d10;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}
@@ -278,7 +312,7 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
 <body><div class="card">
   <h2>Authorize Machine</h2>
   <p>Signed in as <code>${escapeHtml(auth.email)}</code></p>
-  <p>Machine: <code>${escapeHtml(machineName)}</code> (client: <code>${escapeHtml(clientId)}</code>)</p>
+  <p>Machine: <code>${escapeHtml(machineName)}</code> (client: <code>${escapeHtml(clientId)}</code>)</p>${scopeNotice}
   <form method="POST" action="/oauth/authorize">
     <input type="hidden" name="csrf_token" value="${escapeHtml(csrfToken)}">
     <input type="hidden" name="client_id" value="${escapeHtml(clientId)}">
@@ -286,6 +320,7 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
     <input type="hidden" name="state" value="${escapeHtml(state)}">
     <input type="hidden" name="code_challenge" value="${escapeHtml(codeChallenge)}">
     <input type="hidden" name="machine_name" value="${escapeHtml(machineName)}">
+    <input type="hidden" name="scope" value="${escapeHtml(parsedScope.scopeString)}">
     <button type="submit">Approve Machine OAuth Session</button>
   </form>
 </div></body></html>`;
@@ -309,12 +344,16 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
     const redirectUri = String(f.redirect_uri || "");
     const codeChallenge = String(f.code_challenge || "");
     const state = sanitizeUntrustedText(f.state || "", 128);
+    const parsedScope = parseScopes(f.scope || "");
 
     if (!isAllowedLoopbackRedirect(redirectUri)) {
       return oauthError(requestId, "invalid_request", "redirect_uri must be http://127.0.0.1:<port>/callback");
     }
     if (!/^[A-Za-z0-9_-]{43,128}$/.test(codeChallenge)) {
       return oauthError(requestId, "invalid_request", "Invalid PKCE code_challenge");
+    }
+    if (!parsedScope.ok) {
+      return oauthError(requestId, "invalid_scope", parsedScope.error, 400);
     }
 
     const issued = await stub.issueAuthCode({
@@ -324,6 +363,7 @@ code{background:#0b0d10;padding:.15rem .35rem;border-radius:4px}</style></head>
       redirectUri,
       codeChallenge,
       machineName: sanitizeUntrustedText(f.machine_name || "unnamed-machine", 64),
+      scopes: parsedScope.scopeString,
     });
     if (!issued.ok) return oauthError(requestId, "invalid_request", issued.error || "Invalid CSRF token", 403);
 

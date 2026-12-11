@@ -102,7 +102,7 @@ export class McpfsAccount extends DurableObject {
 
   // Child App Registry & Atomic Tool Catalog
   syncApp(payload) {
-    return catalog.syncApp(this.ctx.storage, payload, (p, tags) => this.#broadcastEvent(p, tags));
+    return catalog.syncApp(this.ctx.storage, payload, (p, tags) => this.#broadcastEvent(p, tags), this.env?.COMPANY_DOMAIN);
   }
 
   deleteApp(app) {

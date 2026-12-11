@@ -63,7 +63,7 @@ export async function computeRedactionPatterns(sql, masterKey) {
   return buildRedactionPatterns(secrets);
 }
 
-export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast) {
+export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast, companyDomain = "") {
   const cleanApp = String(app || "").trim().toLowerCase();
   if (!APP_SLUG_RE.test(cleanApp)) {
     return { ok: false, error: `Invalid app slug: '${cleanApp}' (expected /^[a-z0-9][a-z0-9-]{0,47}$/)` };
@@ -90,8 +90,18 @@ export function syncApp(storage, { app, manifest = {}, tools = [] }, broadcast) 
     let bundledSource = null;
 
     if (mode === "remote-http") {
+      let rawEndpoint = String(rawTool.endpoint_url || rawTool.url || "");
+      if (rawEndpoint.includes("__APEX__")) {
+        const apex = String(companyDomain || "").trim();
+        if (apex) {
+          rawEndpoint = rawEndpoint.replaceAll("__APEX__", apex);
+        }
+      }
+      if (rawEndpoint.includes("__APEX__")) {
+        return { ok: false, error: `Tool '${fullName}' contains unresolved __APEX__ placeholder` };
+      }
       try {
-        endpointUrl = resolveSafeEndpoint(rawTool.endpoint_url || rawTool.url).href;
+        endpointUrl = resolveSafeEndpoint(rawEndpoint).href;
       } catch (err) {
         return { ok: false, error: `Tool '${fullName}' invalid remote-http URL: ${err.message}` };
       }

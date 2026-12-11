@@ -56,6 +56,7 @@ describe("local mcpfs auth broker, headers-helper, stdio-shim & sync-app CLI", (
   let revokeCalls = 0;
   let force401Once = false;
   let lastSyncedPayload = null;
+  let currentScope = "";
 
   beforeAll(() => {
     tmpRoot = mkdtempSync(join(tmpdir(), "mcpfs-client-test-"));
@@ -136,6 +137,12 @@ describe("local mcpfs auth broker, headers-helper, stdio-shim & sync-app CLI", (
           const auth = req.headers.get("authorization") || "";
           if (auth !== `Bearer ${currentAccessToken}`) {
             return Response.json({ error: "unauthorized" }, { status: 401 });
+          }
+          if (!currentScope.split(/\s+/).includes("catalog:write")) {
+            return Response.json(
+              { error: "catalog:write scope required; run: bun ~/.agents/mcpfs/mcpfs-cli.js login --catalog-write" },
+              { status: 403 }
+            );
           }
           lastSyncedPayload = await req.json();
           return Response.json({
@@ -348,6 +355,19 @@ export default async function calcTax(args: { subtotal: number; rate: number }):
       "utf8"
     );
 
+    // Without catalog:write scope, sync-app fails with 403 and instructs user to run login --catalog-write
+    currentScope = "";
+    const deniedSyncRes = await spawnCollect(
+      [process.execPath, CLI_SCRIPT, "sync-app", "--repo", repoDir],
+      { env: { MCPFS_DIR: mcpfsDir, MCPFS_BROKER_SOCKET: socketPath } }
+    );
+    expect(deniedSyncRes.exitCode).not.toBe(0);
+    const deniedEvents = deniedSyncRes.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    const deniedErr = deniedEvents.find((e) => e.type === "error");
+    expect(deniedErr?.data?.message).toContain("login --catalog-write");
+
+    // With catalog:write scope, sync-app succeeds
+    currentScope = "catalog:write";
     const syncRes = await spawnCollect(
       [process.execPath, CLI_SCRIPT, "sync-app", "--repo", repoDir, "--artifacts-dir", artDir],
       { env: { MCPFS_DIR: mcpfsDir, MCPFS_BROKER_SOCKET: socketPath } }

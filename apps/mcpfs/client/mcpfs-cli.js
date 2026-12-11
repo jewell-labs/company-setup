@@ -3,7 +3,7 @@
  * Lean `mcpfs` operator CLI (pure Bun JS, zero dependencies, typed NDJSON output).
  *
  * Commands:
- *   login    [--gateway <url>] [--machine <name>] [--no-open]
+ *   login    [--gateway <url>] [--machine <name>] [--catalog-write] [--no-open]
  *            1-time manual browser OAuth 2.1 (PKCE S256) login -> writes 0600 oauth.json & starts broker
  *   broker   [--daemon]
  *            Start the local 0600 Unix socket auth broker (~/.agents/mcpfs/broker.sock)
@@ -181,13 +181,17 @@ export async function stageChildApp(repoDir) {
     }
 
     if (srv.mode === "remote-http") {
+      const rawUrl = String(srv.url || "").trim();
+      const hasApexPlaceholder = rawUrl.includes("__APEX__");
+      const urlForValidation = hasApexPlaceholder ? rawUrl.replaceAll("__APEX__", "example.com") : rawUrl;
       let u;
-      try { u = new URL(String(srv.url || "")); } catch {
+      try { u = new URL(urlForValidation); } catch {
         throw new Error(`Invalid remote-http URL in server '${serverKey}'`);
       }
       if (u.protocol !== "https:" || u.username || u.password) {
         throw new Error(`remote-http server '${serverKey}' must use https:// without embedded credentials`);
       }
+      const endpointUrl = hasApexPlaceholder ? rawUrl : u.href;
       const declared = Array.isArray(srv.tools) ? srv.tools : [];
       for (const t of declared) {
         const name = String(t?.name || "").trim();
@@ -197,7 +201,7 @@ export async function stageChildApp(repoDir) {
         stagedTools.push({
           name,
           mode: "remote-http",
-          endpoint_url: u.href,
+          endpoint_url: endpointUrl,
           description: String(t?.description || ""),
           inputSchema: t?.inputSchema || { type: "object", properties: {} },
         });
@@ -309,6 +313,9 @@ async function cmdLogin(flags) {
   authUrl.searchParams.set("code_challenge", challenge);
   authUrl.searchParams.set("code_challenge_method", "S256");
   authUrl.searchParams.set("machine_name", machineName);
+  if (flags["catalog-write"]) {
+    authUrl.searchParams.set("scope", "catalog:write");
+  }
 
   emitEvent("step", { step: "open_browser", authorizeUrl: authUrl.href });
   if (!flags["no-open"] && process.platform === "darwin") {
@@ -480,8 +487,6 @@ async function cmdSyncApp(flags) {
   const { gateway, headers } = await fetchBrokerHeaders({ forceRefresh: false });
   const origin = flags.gateway ? resolveGatewayOrigin(flags.gateway) : gateway;
   const syncHeaders = { "Content-Type": "application/json", ...headers };
-  const adminToken = String(process.env.MCPFS_ADMIN_TOKEN || "").trim();
-  if (adminToken) syncHeaders["X-MCPFS-Admin-Token"] = adminToken;
   const resp = await fetch(`${origin}/api/apps/sync`, {
     method: "POST",
     headers: syncHeaders,
@@ -491,7 +496,15 @@ async function cmdSyncApp(flags) {
   });
   const body = await resp.json().catch(() => ({}));
   if (!resp.ok) {
-    throw new Error(`Gateway /api/apps/sync failed (HTTP ${resp.status}): ${body?.error || "unknown"}`);
+    const errText = String(body?.error || "unknown");
+    if (resp.status === 403 && (/catalog:write|scope/i.test(errText))) {
+      throw new Error(
+        errText.includes("login --catalog-write")
+          ? errText
+          : `catalog:write scope required; run: bun ~/.agents/mcpfs/mcpfs-cli.js login --catalog-write`
+      );
+    }
+    throw new Error(`Gateway /api/apps/sync failed (HTTP ${resp.status}): ${errText}`);
   }
   emitEvent("done", { cmd: "sync-app", ok: true, ...body });
 }

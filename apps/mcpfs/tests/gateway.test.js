@@ -237,13 +237,14 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     if (persistDir) rmSync(persistDir, { recursive: true, force: true });
   });
 
-  async function doOAuthLogin(machineName = "mac-studio") {
+  async function doOAuthLogin(machineName = "mac-studio", scope = "") {
     const verifier = "v".repeat(48) + Math.random().toString(36).slice(2, 10);
     const challenge = await sha256Base64Url(verifier);
     const redirectUri = "http://127.0.0.1:43210/callback";
 
     // Step 1: GET /oauth/authorize consent page (with allowed operator email)
-    const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}`;
+    const scopeParam = scope ? `&scope=${encodeURIComponent(scope)}` : "";
+    const authUrl = `${BASE_URL}/oauth/authorize?response_type=code&client_id=mcpfs-cli&redirect_uri=${encodeURIComponent(redirectUri)}&state=st-1&code_challenge=${challenge}&code_challenge_method=S256&machine_name=${encodeURIComponent(machineName)}${scopeParam}`;
     const getResp = await fetch(authUrl, {
       headers: {
         "X-Dev-Auth-Email": "alice@acme.example",
@@ -256,8 +257,21 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
     const html = await getResp.text();
     const csrfMatch = html.match(/name="csrf_token" value="([^"]+)"/);
     expect(csrfMatch).not.toBeNull();
+    if (scope.includes("catalog:write")) {
+      expect(html).toContain("Requested permission: publish child-app catalog");
+      expect(html).toContain("catalog:write");
+    }
 
     // Step 2: POST /oauth/authorize -> 302 with single-use auth code
+    const formParams = new URLSearchParams({
+      csrf_token: csrfMatch[1],
+      client_id: "mcpfs-cli",
+      redirect_uri: redirectUri,
+      state: "st-1",
+      code_challenge: challenge,
+      machine_name: machineName,
+    });
+    if (scope) formParams.set("scope", scope);
     const postResp = await fetch(`${BASE_URL}/oauth/authorize`, {
       method: "POST",
       redirect: "manual",
@@ -265,14 +279,7 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
         "Content-Type": "application/x-www-form-urlencoded",
         "X-Dev-Auth-Email": "alice@acme.example",
       },
-      body: new URLSearchParams({
-        csrf_token: csrfMatch[1],
-        client_id: "mcpfs-cli",
-        redirect_uri: redirectUri,
-        state: "st-1",
-        code_challenge: challenge,
-        machine_name: machineName,
-      }),
+      body: formParams,
     });
     expect(postResp.status).toBe(302);
     const loc = new URL(postResp.headers.get("location"));
@@ -640,5 +647,107 @@ describe("central mcpfs gateway real-runtime E2E (wrangler dev)", () => {
 
     const postRevoke = await fetch(`${BASE_URL}/api/apps`, { headers: authHeaders });
     expect(postRevoke.status).toBe(401);
+  });
+
+  test("OAuth catalog:write scope, refresh preservation, static admin token removal, and __APEX__ rendering", async () => {
+    // (a) Unknown scope rejected with 400 invalid_scope
+    const badScopeResp = await fetch(
+      `${BASE_URL}/oauth/authorize?response_type=code&redirect_uri=${encodeURIComponent("http://127.0.0.1:43210/callback")}&code_challenge=${"a".repeat(44)}&code_challenge_method=S256&scope=bogus`,
+      { headers: { "X-Dev-Auth-Email": "alice@acme.example" } }
+    );
+    expect(badScopeResp.status).toBe(400);
+    const badScopeJson = await badScopeResp.json();
+    expect(badScopeJson.error).toBe("invalid_scope");
+
+    // (d) Static X-MCPFS-Admin-Token header does NOT authenticate
+    const staticAdminResp = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-MCPFS-Admin-Token": "any-static-token-value",
+      },
+      body: JSON.stringify({ app: "evals-bench", tools: [] }),
+    });
+    expect(staticAdminResp.status).toBe(401);
+
+    // (c) Default login has empty scope (never granted by default) -> 403 mentioning catalog:write
+    const unscopedTok = await doOAuthLogin("unscoped-mac");
+    expect(unscopedTok.scope).toBe("");
+    const unscopedSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${unscopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ app: "evals-bench", tools: [] }),
+    });
+    expect(unscopedSync.status).toBe(403);
+    const unscopedErr = await unscopedSync.json();
+    expect(unscopedErr.error).toContain("catalog:write");
+
+    // (b) Login with scope=catalog:write -> token has scope "catalog:write" and sync succeeds
+    // (f) remote-http url https://bench.__APEX__/mcp renders COMPANY_DOMAIN (acme.example)
+    const scopedTok = await doOAuthLogin("scoped-mac", "catalog:write");
+    expect(scopedTok.scope).toBe("catalog:write");
+    const syncPayload = {
+      app: "evals-bench",
+      manifest: { $schema_version: "2.0", app: "evals-bench" },
+      tools: [
+        {
+          name: "get_routing_summary",
+          mode: "remote-http",
+          endpoint_url: "https://bench.__APEX__/mcp",
+          description: "Fetch routing summary",
+          inputSchema: { type: "object", properties: {} },
+        },
+      ],
+    };
+    const scopedSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${scopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(syncPayload),
+    });
+    expect(scopedSync.status).toBe(200);
+
+    // Verify __APEX__ was rendered to acme.example via describe_tool
+    const descResp = await fetch(`${BASE_URL}/mcp`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${scopedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 10,
+        method: "tools/call",
+        params: { name: "describe_tool", arguments: { name: "evals-bench.get_routing_summary" } },
+      }),
+    });
+    expect(descResp.status).toBe(200);
+    const descJson = await descResp.json();
+    expect(descJson.result.structuredContent.endpoint_url).toBe("https://bench.acme.example/mcp");
+
+    // (e) Refresh rotation preserves catalog:write scope
+    const refreshedResp = await fetch(`${BASE_URL}/oauth/token`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ grant_type: "refresh_token", refresh_token: scopedTok.refresh_token }),
+    });
+    expect(refreshedResp.status).toBe(200);
+    const refreshedTok = await refreshedResp.json();
+    expect(refreshedTok.scope).toBe("catalog:write");
+
+    const postRefreshSync = await fetch(`${BASE_URL}/api/apps/sync`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${refreshedTok.access_token}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify(syncPayload),
+    });
+    expect(postRefreshSync.status).toBe(200);
   });
 });
