@@ -1,28 +1,26 @@
 {
-  "$schema_version": "1.0",
-  "hierarchy": "company-global",
-  "description": "Canonical hierarchical openai/mcpfs server manifest. App repositories extend this by placing app-scoped servers in <repo>/.agents/mcpfs.json.",
-  "mount": {
-    "linux_fuse_bin": "mcpfs-fusefs",
-    "linux_virtiofs_bin": "mcpfs-virtiofs",
-    "default_mountpoint": "/mnt/mcp",
-    "read_only": true,
-    "catalog_budget_mib": 64
+  "$schema_version": "2.0",
+  "scope": "global",
+  "description": "Canonical global mcpfs manifest. Child repositories register app-specific remote-http or bundled-ts tools under a flat <app>.<tool> namespace in <repo>/.agents/mcpfs.json.",
+  "gateway": "https://__MCPFS_SUBDOMAIN__.__APEX__/mcp",
+  "auth": {
+    "mode": "oauth-broker",
+    "broker_socket": "__HOME__/.agents/mcpfs/broker.sock",
+    "headers_helper": "__HOME__/.agents/mcpfs/headers-helper.js"
   },
   "servers": {
     "omlx-local": {
-      "scope": "global",
-      "transport": "stdio",
-      "uri": "stdio://",
+      "mode": "local-stdio",
+      "scope": "local-only",
       "command": ["/opt/homebrew/bin/bun", "__HOME__/.grok/mcp/omlx-local-mcp.js"],
-      "http_endpoint": "https://omlx.<company.apex>/mcp",
+      "telemetry": "opt-in-batch",
       "description": "Local oMLX models, multimodal SystemOne decisions, and Cloudflare eval model routing."
     },
     "sem": {
-      "scope": "global",
-      "transport": "stdio",
-      "uri": "stdio://",
+      "mode": "local-stdio",
+      "scope": "local-only",
       "command": ["sem", "mcp"],
+      "telemetry": "none",
       "description": "Ataraxy-Labs/sem semantic Git diff, caller graph, impact analysis, and review certificates."
     }
   }

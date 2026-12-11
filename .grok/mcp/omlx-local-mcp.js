@@ -4,28 +4,198 @@
  *
  * Supports:
  *   - stdio transport (default): Grok Build `[mcp_servers.omlx-local]` and
- *     local `openai/mcpfs` mounts
+ *     canonical `~/.agents/mcpfs.json` (`mode: "local-stdio"`)
  *   - Streamable HTTP transport (`--http --host 127.0.0.1 --port 8010`):
- *     `POST /mcp` JSON-RPC 2.0 endpoint for remote `openai/mcpfs` & Cloudflare Access
+ *     `POST /mcp` JSON-RPC 2.0 endpoint + `GET /health` SemVer check + `X-Request-Id`
+ *   - Opt-in fire-and-forget local telemetry batching to `mcp.<company.apex>`
+ *     (metadata-only, strict `error_class` enum, silent drop offline, disable via
+ *     `MCPFS_LOCAL_TELEMETRY=0`)
  *
  * Environment variables:
- *   OMLX_BASE_URL   Base URL of oMLX server (default: http://127.0.0.1:8000)
- *   OMLX_API_KEY    Optional bearer token (default: cf-access)
- *   GROK_BIN        Path to grok CLI binary (default: auto-detected)
+ *   OMLX_BASE_URL          Base URL of oMLX server (default: http://127.0.0.1:8000)
+ *   OMLX_API_KEY           Optional bearer token (default: cf-access)
+ *   GROK_BIN               Path to grok CLI binary (default: auto-detected)
+ *   MCPFS_LOCAL_TELEMETRY  Set to "0" to disable local telemetry batching
+ *   MCPFS_GATEWAY_URL      Optional override for central mcpfs gateway URL
+ *   MCPFS_TELEMETRY_URL    Optional direct override for telemetry batch endpoint
+ *   MCPFS_BROKER_SOCKET    Optional override for ~/.agents/mcpfs/broker.sock
  */
 
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
-import { homedir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
+import { homedir, hostname } from "node:os";
+import { basename, extname, join, resolve, sep } from "node:path";
 import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "./systemone.js";
 
 const SERVER_NAME = "omlx-local";
-const SERVER_VERSION = "0.3.0";
+const SERVER_VERSION = "0.3.1";
+const SERVER_COMMIT = (process.env.MCP_COMMIT || "local").trim();
 const PROTOCOL_VERSION = "2024-11-05";
 
 const OMLX_BASE_URL = (process.env.OMLX_BASE_URL || "http://127.0.0.1:8000").replace(/\/+$/, "");
 const OMLX_API_KEY = process.env.OMLX_API_KEY || "cf-access";
 const COMPANY_EVALS_URL = (process.env.COMPANY_EVALS_URL || "").replace(/\/+$/, "");
+
+function logServer(level, requestId, message, extra = {}) {
+  try {
+    process.stderr.write(
+      JSON.stringify({
+        timestamp: new Date().toISOString(),
+        level,
+        requestId: requestId || "SYSTEM",
+        service: SERVER_NAME,
+        message,
+        ...extra,
+      }) + "\n"
+    );
+  } catch {}
+}
+
+function classifyError(err) {
+  const msg = String(err?.message || err || "").toLowerCase();
+  if (err?.name === "TimeoutError" || msg.includes("timed out") || msg.includes("timeout")) return "timeout";
+  if (msg.includes("401") || msg.includes("403") || msg.includes("unauthorized") || msg.includes("auth")) return "auth_failed";
+  if (msg.includes("429") || msg.includes("rate limit")) return "rate_limited";
+  if (msg.includes("access denied") || msg.includes("refusing") || msg.includes("disallowed")) return "policy_denied";
+  if (msg.includes("is required") || msg.includes("unknown tool") || msg.includes("invalid") || msg.includes("does not exist")) return "invalid_args";
+  if (msg.includes("http 5")) return "upstream_5xx";
+  if (msg.includes("http 4")) return "upstream_4xx";
+  if (msg.includes("cannot reach") || msg.includes("econnrefused") || msg.includes("fetch failed")) return "network";
+  return "internal";
+}
+
+function isSafeTelemetryEndpoint(rawUrl, allowLoopbackHttp = false) {
+  try {
+    const u = new URL(rawUrl);
+    if (u.username || u.password) return "";
+    if (u.protocol === "https:") {
+      if (u.hostname.endsWith(".example") || u.hostname === "example.com" || isDisallowedRemoteHost(u.hostname)) {
+        return "";
+      }
+      return u.href;
+    }
+    if (allowLoopbackHttp && u.protocol === "http:" && u.hostname === "127.0.0.1") {
+      return u.href;
+    }
+  } catch {}
+  return "";
+}
+
+function resolveTelemetryConfig() {
+  if (process.env.MCPFS_LOCAL_TELEMETRY === "0") return null;
+  const brokerSocket = (process.env.MCPFS_BROKER_SOCKET || join(homedir(), ".agents", "mcpfs", "broker.sock")).trim();
+  const explicitToken = (process.env.MCPFS_TELEMETRY_TOKEN || "").trim();
+
+  let endpoint = "";
+  const explicitUrl = (process.env.MCPFS_TELEMETRY_URL || "").trim();
+  if (explicitUrl) {
+    endpoint = isSafeTelemetryEndpoint(explicitUrl, true);
+    if (!endpoint) return null;
+  } else {
+    let gateway = (process.env.MCPFS_GATEWAY_URL || "").trim();
+    if (!gateway) {
+      const manifestPath = join(homedir(), ".agents", "mcpfs.json");
+      if (existsSync(manifestPath)) {
+        try {
+          const parsed = JSON.parse(readFileSync(manifestPath, "utf8"));
+          if (typeof parsed?.gateway === "string") gateway = parsed.gateway.trim();
+        } catch {}
+      }
+    }
+    if (!gateway || gateway.includes("__") || gateway.includes("<")) return null;
+    const safeGateway = isSafeTelemetryEndpoint(gateway, false);
+    if (!safeGateway) return null;
+    endpoint = `${new URL(safeGateway).origin}/api/telemetry/batch`;
+  }
+
+  return {
+    endpoint,
+    brokerSocket,
+    explicitToken,
+    machineId: (process.env.MCPFS_MACHINE_ID || hostname().split(".")[0] || "local").slice(0, 64),
+    workerId: (process.env.MCPFS_WORKER_ID || `pid-${process.pid}`).slice(0, 64),
+    repo: (process.env.MCPFS_REPO || basename(process.cwd()) || "unknown").slice(0, 128),
+  };
+}
+
+const TELEMETRY_CFG = resolveTelemetryConfig();
+const TELEMETRY_MAX_BUFFER = 500;
+const TELEMETRY_FLUSH_SIZE = 50;
+const TELEMETRY_FLUSH_MS = 5000;
+const telemetryQueue = [];
+let telemetryTimer = null;
+let telemetryFlushing = false;
+
+async function fetchBrokerToken(cfg) {
+  if (cfg.explicitToken) return cfg.explicitToken;
+  if (!cfg.brokerSocket || !existsSync(cfg.brokerSocket)) return "";
+  try {
+    if (!statSync(cfg.brokerSocket).isSocket()) return "";
+    const resp = await fetch("http://localhost/token", {
+      unix: cfg.brokerSocket,
+      redirect: "manual",
+      signal: AbortSignal.timeout(400),
+    });
+    if (!resp.ok) return "";
+    const data = await resp.json();
+    return typeof data?.access_token === "string" ? data.access_token.trim() : "";
+  } catch {
+    return "";
+  }
+}
+
+async function flushTelemetry() {
+  if (!TELEMETRY_CFG || telemetryFlushing || telemetryQueue.length === 0) return;
+  telemetryFlushing = true;
+  const batch = telemetryQueue.splice(0, TELEMETRY_FLUSH_SIZE);
+  try {
+    const token = await fetchBrokerToken(TELEMETRY_CFG);
+    if (!token) return;
+    await fetch(TELEMETRY_CFG.endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${token}`,
+        "X-Request-Id": crypto.randomUUID(),
+        "X-MCPFS-Machine": TELEMETRY_CFG.machineId,
+        "X-MCPFS-Worker": TELEMETRY_CFG.workerId,
+      },
+      body: JSON.stringify({ events: batch }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(1500),
+    });
+  } catch {
+    // Fire-and-forget: silently drop on offline/network error
+  } finally {
+    telemetryFlushing = false;
+  }
+}
+
+function recordLocalTelemetry(tool, status, durationMs, requestId, errorClass = null) {
+  if (!TELEMETRY_CFG) return;
+  if (telemetryQueue.length >= TELEMETRY_MAX_BUFFER) telemetryQueue.shift();
+  telemetryQueue.push({
+    request_id: requestId,
+    ts: Date.now(),
+    machine_id: TELEMETRY_CFG.machineId,
+    worker_id: TELEMETRY_CFG.workerId,
+    repo: TELEMETRY_CFG.repo,
+    app: SERVER_NAME,
+    tool: String(tool || "unknown").slice(0, 64),
+    source: "local",
+    status,
+    error_class: errorClass,
+    duration_ms: Math.max(0, Math.round(durationMs)),
+  });
+  if (telemetryQueue.length >= TELEMETRY_FLUSH_SIZE) {
+    queueMicrotask(() => { flushTelemetry(); });
+  } else if (!telemetryTimer) {
+    telemetryTimer = setTimeout(() => {
+      telemetryTimer = null;
+      flushTelemetry();
+    }, TELEMETRY_FLUSH_MS);
+    if (typeof telemetryTimer?.unref === "function") telemetryTimer.unref();
+  }
+}
 
 const OMLX_TO_GROK_ID = {
   "Qwen3.5-9B-4bit": "omlx-qwen3.5-9b",
@@ -633,7 +803,7 @@ const RESOURCES_SPEC = [
   },
 ];
 
-async function handleRpc(msg) {
+async function handleRpc(msg, requestId = crypto.randomUUID()) {
   const reqId = msg?.id;
   const method = msg?.method || "";
   const params = msg?.params || {};
@@ -654,16 +824,25 @@ async function handleRpc(msg) {
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools: TOOLS_SPEC });
     if (method === "tools/call") {
-      const handler = TOOL_HANDLERS[params.name];
-      if (!handler) return err(-32602, `Unknown tool: ${params.name}`);
+      const t0 = performance.now();
+      const toolName = String(params.name || "");
+      const handler = TOOL_HANDLERS[toolName];
+      if (!handler) {
+        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, "invalid_args");
+        return err(-32602, `Unknown tool: ${params.name}`);
+      }
       try {
         const data = await handler(params.arguments || {});
+        recordLocalTelemetry(toolName, "ok", performance.now() - t0, requestId, null);
         return ok({
           content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
           structuredContent: data,
           isError: false,
         });
       } catch (e) {
+        const errorClass = classifyError(e);
+        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, errorClass);
+        logServer("error", requestId, "Tool invocation failed", { tool: toolName, errorClass });
         return ok({
           content: [{ type: "text", text: `Error: ${e?.message || e}` }],
           isError: true,
@@ -762,7 +941,7 @@ function runHttp(host, port) {
   HTTP_MODE = true;
   const expectedToken = (process.env.MCP_HTTP_TOKEN || "").trim();
   if (!expectedToken) {
-    console.error(`[${SERVER_NAME}] Refusing --http mode without MCP_HTTP_TOKEN set (fail-closed).`);
+    logServer("error", "SYSTEM", "Refusing --http mode without MCP_HTTP_TOKEN set (fail-closed)");
     process.exit(1);
   }
 
@@ -780,35 +959,53 @@ function runHttp(host, port) {
   );
   const MAX_HTTP_BODY_BYTES = 256 * 1024;
 
+  const jsonWithReqId = (requestId, payload, status = 200) =>
+    Response.json(payload, { status, headers: { "X-Request-Id": requestId } });
+
   Bun.serve({
     hostname: host,
     port,
     async fetch(req) {
+      const requestId =
+        req.headers.get("x-request-id") ||
+        req.headers.get("request-id") ||
+        req.headers.get("x-correlation-id") ||
+        crypto.randomUUID();
+      const t0 = performance.now();
+
       const hostHdr = (req.headers.get("host") || "").toLowerCase();
       if (!allowedHosts.has(hostHdr)) {
-        return Response.json({ error: "Invalid Host header" }, { status: 403 });
+        logServer("warn", requestId, "Rejected invalid Host header", { statusCode: 403 });
+        return jsonWithReqId(requestId, { error: "Invalid Host header" }, 403);
       }
       const origin = req.headers.get("origin");
       if (origin && !allowedOrigins.has(origin)) {
-        return Response.json({ error: "Disallowed Origin" }, { status: 403 });
+        logServer("warn", requestId, "Rejected disallowed Origin header", { statusCode: 403 });
+        return jsonWithReqId(requestId, { error: "Disallowed Origin" }, 403);
       }
 
       const url = new URL(req.url);
       if (req.method === "GET" && url.pathname === "/health") {
-        return Response.json({ status: "ok", server: SERVER_NAME, version: SERVER_VERSION });
+        return jsonWithReqId(requestId, {
+          ok: true,
+          name: SERVER_NAME,
+          version: SERVER_VERSION,
+          commit: SERVER_COMMIT,
+        });
       }
       if (req.method === "POST" && (url.pathname === "/mcp" || url.pathname === "/")) {
         const auth = req.headers.get("authorization") || "";
         if (!timingSafeEqualStr(auth, `Bearer ${expectedToken}`)) {
-          return Response.json({ error: "Unauthorized" }, { status: 401 });
+          logServer("warn", requestId, "Unauthorized MCP request", { path: url.pathname, statusCode: 401 });
+          return jsonWithReqId(requestId, { error: "Unauthorized" }, 401);
         }
         const ct = (req.headers.get("content-type") || "").toLowerCase();
         if (!ct.startsWith("application/json")) {
-          return Response.json({ error: "Content-Type must be application/json" }, { status: 415 });
+          return jsonWithReqId(requestId, { error: "Content-Type must be application/json" }, 415);
         }
         const cl = Number(req.headers.get("content-length"));
         if (Number.isFinite(cl) && cl > MAX_HTTP_BODY_BYTES) {
-          return Response.json({ error: "Payload too large" }, { status: 413 });
+          return jsonWithReqId(requestId, { error: "Payload too large" }, 413);
         }
         let msg;
         try {
@@ -816,21 +1013,27 @@ function runHttp(host, port) {
           msg = JSON.parse(text);
         } catch (e) {
           if (e?.status === 413) {
-            return Response.json({ error: "Payload too large" }, { status: 413 });
+            return jsonWithReqId(requestId, { error: "Payload too large" }, 413);
           }
-          return Response.json(
+          return jsonWithReqId(
+            requestId,
             { jsonrpc: "2.0", id: null, error: { code: -32700, message: String(e) } },
-            { status: 400 }
+            400
           );
         }
-        const resp = await handleRpc(msg);
-        if (resp === null) return new Response(null, { status: 202 });
-        return Response.json(resp);
+        const resp = await handleRpc(msg, requestId);
+        logServer("info", requestId, "Processed MCP HTTP request", {
+          method: msg?.method || "",
+          statusCode: resp === null ? 202 : 200,
+          durationMs: Math.round(performance.now() - t0),
+        });
+        if (resp === null) return new Response(null, { status: 202, headers: { "X-Request-Id": requestId } });
+        return jsonWithReqId(requestId, resp, 200);
       }
-      return new Response("Not Found", { status: 404 });
+      return new Response("Not Found", { status: 404, headers: { "X-Request-Id": requestId } });
     },
   });
-  console.error(`[${SERVER_NAME}] Streamable HTTP MCP listening on http://${host}:${port}/mcp (bearer auth required)`);
+  logServer("info", "SYSTEM", `Streamable HTTP MCP listening on http://${host}:${port}/mcp (bearer auth required)`);
 }
 
 const args = process.argv.slice(2);

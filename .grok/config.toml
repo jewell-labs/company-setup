@@ -222,6 +222,9 @@ deny = [
   "Read(~/.ssh/*_rsa)",
   "Read(~/.grok/auth*.json)",
   "Read(~/.grok/mcp_credentials.json)",
+  "Read(~/.agents/mcpfs/oauth*.json)",
+  "Bash(*broker.sock*)",
+  "Bash(*headers-helper*)",
   "Read(~/.omlx/api-key)",
 ]
 
@@ -301,9 +304,9 @@ temperature = 0.7
 use_concise = true
 
 # ---------------------------------------------------------------------------
-# Local oMLX MCP server (pure Bun JS; stdio for Grok Build and local mcpfs,
-# plus `--http` Streamable HTTP on /mcp for Cloudflare Access / remote mcpfs).
-# setup.js renders __HOME__ on install.
+# Local oMLX MCP server (pure Bun JS; local-only stdio for Grok Build,
+# plus `--http` Streamable HTTP on /mcp for loopback/Cloudflare Access).
+# setup.js renders __HOME__, __APEX__, and __MCPFS_SUBDOMAIN__ on install.
 # ---------------------------------------------------------------------------
 [mcp_servers.omlx-local]
 command = "/opt/homebrew/bin/bun"
@@ -311,6 +314,19 @@ args = ["__HOME__/.grok/mcp/omlx-local-mcp.js"]
 enabled = true
 startup_timeout_sec = 15
 tool_timeout_sec = 300
+
+# ---------------------------------------------------------------------------
+# Central Cloudflare mcpfs gateway (strict 4-tool Code Mode over Streamable
+# HTTP with machine OAuth via ~/.agents/mcpfs/broker.sock). Enabled
+# automatically by setup.js when [mcpfs.enabled] = true and headers-helper.js
+# is installed on the host.
+# ---------------------------------------------------------------------------
+[mcp_servers.mcpfs]
+url = "https://__MCPFS_SUBDOMAIN__.__APEX__/mcp"
+headers_helper = "__HOME__/.agents/mcpfs/headers-helper.js"
+enabled = false
+startup_timeout_sec = 15
+tool_timeout_sec = 120
 
 # ---------------------------------------------------------------------------
 # UI & session preferences

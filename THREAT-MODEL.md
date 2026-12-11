@@ -14,7 +14,7 @@
 
 ## Assets
 - A1 Host `root` and administrator execution on provisioned macOS machines (`/etc/ssh/`, `/Library/LaunchDaemons/`, admin shell).
-- A2 Credentials and local secrets (`~/.ssh/*_ed25519`, `~/.ssh/*_rsa`, `~/.grok/auth*.json`, `~/.grok/mcp_credentials.json`, `~/.omlx/api-key`, Keychain `<company>-cf-admin`, `MCP_HTTP_TOKEN`, `EVALS_INGEST_TOKEN`).
+- A2 Credentials and local secrets (`~/.ssh/*_ed25519`, `~/.ssh/*_rsa`, `~/.grok/auth*.json`, `~/.grok/mcp_credentials.json`, `~/.agents/mcpfs/oauth*.json`, `~/.agents/mcpfs/broker.sock`, `~/.omlx/api-key`, Keychain `<company>-cf-admin`, `MCP_HTTP_TOKEN`, `EVALS_INGEST_TOKEN`).
 - A3 Cloudflare Access SSH and oMLX authorization boundaries (short-lived SSH certs, `auth_principals`, Access policies).
 - A4 `apps/evals-bench` SQLite Durable Object records, model-routing decisions, and Worker availability.
 - A5 Public template repository hygiene (zero committed secrets, PII, hardcoded user paths, or company-specific identifiers).
@@ -62,7 +62,7 @@
   - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `.grok/mcp/omlx-local-mcp.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
   - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRunLocalCoder`, `resolveSafeLocalDir`, `buildSafeChildEnv`.
   - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `.grok/mcp/omlx-local-mcp.js` `resolveSafeLocalFile`, `encodeImageInput`.
-  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `isDisallowedRemoteHost`.
+  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; opt-in local telemetry enforces public HTTPS (or explicit loopback `127.0.0.1` test override), `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `error_class` metadata only. Enforced: `.grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `isDisallowedRemoteHost`, `isSafeTelemetryEndpoint`, `fetchBrokerToken`, `classifyError`.
 - sinks: `Bun.spawnSync` (`grok`), `readFileSync`, outbound `fetch()`.
 
 ### S3 Agent Config, Symlink Sync & SessionStart Hooks
@@ -70,7 +70,7 @@
 - reached by: P2, P3
 - input: Untrusted repo `.agents/` trees and symlinks; external GitHub PR metadata (`gh pr list`); agent Bash/Read tool invocations.
 - invariants:
-  - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), and private-key/auth reads; general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
+  - I10 `.grok/config.toml` denies `python`/`node`/`pnpm`, `git stash`, destructive git/rm commands, inline `bun -e`/`--eval`, dangerous git execution/read flags (`--exec`, `--upload-pack`, `--receive-pack`, `--no-index`, `-c`), direct agent access to `broker.sock`/`headers-helper`, and private-key/auth reads (`oauth*.json`, `mcp_credentials.json`, `auth*.json`); general `bun`/`bunx` require `ask`. Enforced: `.grok/config.toml` `[permission]`.
   - I11 `sync-symlinks.js` confines all target paths and project-scope canonical sources within their root (rejecting symlinked ancestors) and writes `.pi/APPEND_SYSTEM.md` via `randomBytes(16)` + `O_CREAT | O_EXCL | O_NOFOLLOW` + atomic rename. Enforced: `.agents/sync-symlinks.js` `assertTargetWithinRoot`, `assertCanonicalSourceWithinRoot`, `syncScope`.
   - I12 `repo-context.js` strips ANSI/control/bidi characters, bounds lengths, validates GitHub URLs, and wraps external PR metadata in explicit untrusted-data delimiters. Enforced: `.grok/hooks/repo-context.js` `sanitizeUntrustedText`, `sanitizeGitHubUrl`.
 - sinks: `symlinkSync`, `rmSync`, `renameSync`, Grok Build `SessionStart` `additionalContext`, agent shell execution.

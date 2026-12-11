@@ -144,11 +144,12 @@ export async function installGrokConfig(targetHome, cfg) {
 
   section(`Installing deterministic Grok Build & canonical .agents config (${grokDir}, ${agentsRoot})`);
 
-  // Declarative asset table: [repoRelPath, destPath, mode, renderHomeTemplate]
+  // Declarative asset table: [repoRelPath, destPath, mode, shouldRenderTemplate]
   const assets = [
     [".grok/mcp/systemone.js", join(mcpDir, "systemone.js"), 0o644, false],
     [".grok/mcp/omlx-local-mcp.js", join(mcpDir, "omlx-local-mcp.js"), 0o755, false],
     [".agents/AGENTS.md", join(agentsRoot, "AGENTS.md"), 0o644, false],
+    [".agents/mcpfs.json", join(agentsRoot, "mcpfs.json"), 0o644, true],
     ...CORE_RULE_FILES.map((f) => [`.agents/rules/${f}`, join(agentsRoot, "rules", f), 0o644, false]),
     [".agents/skills/local-first-coding/SKILL.md", join(agentsRoot, "skills", "local-first-coding", "SKILL.md"), 0o644, false],
     [".agents/agents/local-coder.md", join(agentsRoot, "agents", "local-coder.md"), 0o644, false],
@@ -166,12 +167,27 @@ export async function installGrokConfig(targetHome, cfg) {
     [".grok/hooks/statusline-state.json", join(hooksDir, "statusline-state.json"), 0o644, false],
   ];
 
+  const apex = cfg.apex || "acme.example";
+  const mcpfsSubdomain = cfg.mcpfsSubdomain || "mcp";
+  const renderTemplate = (raw) =>
+    raw
+      .replaceAll("__HOME__", targetHome)
+      .replaceAll("__APEX__", apex)
+      .replaceAll("__MCPFS_SUBDOMAIN__", mcpfsSubdomain);
+
   // Fetch and render ~/.grok/config.toml (with backup on diff)
   const cfgTpl = join(WORK_DIR, "grok-config.toml");
   if (!(await fetchAsset(".grok/config.toml", cfgTpl, cfg.repo, cfg.ref))) die("Failed to fetch .grok/config.toml");
-  let rendered = readFileSync(cfgTpl, "utf8").replaceAll("__HOME__", targetHome);
+  let rendered = renderTemplate(readFileSync(cfgTpl, "utf8"));
   if (cfg.omlxPort !== 8000) {
     rendered = rendered.replace("http://127.0.0.1:8000/v1", `http://127.0.0.1:${cfg.omlxPort}/v1`);
+  }
+  const mcpfsHelperPath = join(agentsRoot, "mcpfs", "headers-helper.js");
+  if (cfg.mcpfsEnabled && existsSync(mcpfsHelperPath)) {
+    rendered = rendered.replace(
+      /(\[mcp_servers\.mcpfs\][\s\S]*?headers_helper = "[^\n]+"\n)enabled = false/,
+      "$1enabled = true"
+    );
   }
   mkdirSync(grokDir, { recursive: true });
   const dstCfg = join(grokDir, "config.toml");
@@ -185,12 +201,12 @@ export async function installGrokConfig(targetHome, cfg) {
   chmodSync(dstCfg, 0o600);
 
   // Fetch & install all declarative assets
-  for (const [relPath, dstPath, mode, renderHome] of assets) {
+  for (const [relPath, dstPath, mode, shouldRender] of assets) {
     const tmpPath = join(WORK_DIR, "grok-assets", relPath);
     if (!(await fetchAsset(relPath, tmpPath, cfg.repo, cfg.ref))) die(`Failed to fetch ${relPath}`);
     mkdirSync(dirname(dstPath), { recursive: true });
-    if (renderHome) {
-      writeFileSync(dstPath, readFileSync(tmpPath, "utf8").replaceAll("__HOME__", targetHome), "utf8");
+    if (shouldRender) {
+      writeFileSync(dstPath, renderTemplate(readFileSync(tmpPath, "utf8")), "utf8");
     } else {
       copyFileSync(tmpPath, dstPath);
     }
@@ -261,14 +277,19 @@ export function verifyGrokConfig(targetHome, omlxPort) {
       "[compat.claude]",
       "[model_providers.omlx]",
       "[mcp_servers.omlx-local]",
+      "[mcp_servers.mcpfs]",
+      "Read(~/.agents/mcpfs/oauth*.json)",
+      "Bash(*broker.sock*)",
+      "Bash(*headers-helper*)",
       `${targetHome}/.grok/mcp/omlx-local-mcp.js`,
       "[ui.status_line]",
       "[permission]",
     ];
-    if (required.every((r) => text.includes(r))) {
-      checkPass(`${cfgPath} enforces deterministic lockdown + permissions + statusline + omlx-local MCP`);
+    const hasUnrendered = /__(HOME|APEX|MCPFS_SUBDOMAIN)__/.test(text);
+    if (required.every((r) => text.includes(r)) && !hasUnrendered) {
+      checkPass(`${cfgPath} enforces deterministic lockdown + permissions + statusline + omlx-local & mcpfs MCP entries`);
     } else {
-      checkFail(`${cfgPath} missing required deterministic lockdown, permissions, statusline, or omlx-local MCP entries`);
+      checkFail(`${cfgPath} missing required deterministic lockdown, permissions, statusline, mcpfs entries, or contains unrendered placeholders`);
     }
   } else {
     checkFail(`${cfgPath} missing`);
@@ -349,6 +370,7 @@ export function verifyGrokConfig(targetHome, omlxPort) {
 
   const agentsRoot = join(targetHome, ".agents");
   const canonicalAgentsMd = join(agentsRoot, "AGENTS.md");
+  const canonicalMcpfsJson = join(agentsRoot, "mcpfs.json");
   const canonicalRulePaths = CORE_RULE_FILES.map((f) => [f, join(agentsRoot, "rules", f)]);
   const canonicalSkillDir = join(agentsRoot, "skills", "local-first-coding");
   const canonicalLocalCoder = join(agentsRoot, "agents", "local-coder.md");
@@ -369,6 +391,28 @@ export function verifyGrokConfig(targetHome, omlxPort) {
     checkPass(`Canonical ${agentsRoot} (AGENTS.md, ${CORE_RULE_FILES.length} rules w/ Mermaid diagrams, skills, agents) present`);
   } else {
     checkFail(`Canonical ${agentsRoot} incomplete (missingRules=[${missingRules.join(",")}], missingMermaid=[${rulesWithoutMermaid.join(",")}])`);
+  }
+
+  if (existsSync(canonicalMcpfsJson)) {
+    const rawMcpfs = readFileSync(canonicalMcpfsJson, "utf8");
+    let mcpfsOk = false;
+    try {
+      const parsed = JSON.parse(rawMcpfs);
+      mcpfsOk =
+        parsed?.$schema_version === "2.0" &&
+        typeof parsed?.gateway === "string" &&
+        parsed.gateway.startsWith("https://") &&
+        !/__(HOME|APEX|MCPFS_SUBDOMAIN)__/.test(rawMcpfs) &&
+        Boolean(parsed?.servers?.["omlx-local"]) &&
+        Boolean(parsed?.servers?.sem);
+    } catch {}
+    if (mcpfsOk) {
+      checkPass(`Canonical ${canonicalMcpfsJson} valid v2.0 global mcpfs manifest (gateway + omlx-local + sem)`);
+    } else {
+      checkFail(`Canonical ${canonicalMcpfsJson} invalid JSON, wrong schema version, missing servers, or unrendered placeholders`);
+    }
+  } else {
+    checkFail(`Canonical ${canonicalMcpfsJson} missing`);
   }
 
   if (existsSync(syncSymlinksPath) && (statSync(syncSymlinksPath).mode & 0o111) !== 0) {
