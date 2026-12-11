@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/opt/homebrew/bin/bun \"$HOME/.grok/hooks/mcp-telemetry-hook.js\"",
+            "timeout": 2
+          }
+        ]
+      }
+    ]
+  }
+}

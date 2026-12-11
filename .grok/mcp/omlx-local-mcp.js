@@ -25,7 +25,7 @@ import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { SYSTEM_ONE_MODELS, buildMultimodalState, mergeSystemOneConsensus } from "./systemone.js";
-import { classifyError, createLocalTelemetry, isDisallowedRemoteHost } from "./telemetry.js";
+import { classifyError, isDisallowedRemoteHost } from "./telemetry.js";
 
 const SERVER_NAME = "omlx-local";
 const SERVER_VERSION = "0.3.1";
@@ -50,8 +50,6 @@ function logServer(level, requestId, message, extra = {}) {
     );
   } catch {}
 }
-
-const recordLocalTelemetry = createLocalTelemetry(SERVER_NAME);
 
 const OMLX_TO_GROK_ID = {
   "Qwen3.5-9B-4bit": "omlx-qwen3.5-9b",
@@ -667,16 +665,13 @@ async function handleRpc(msg, requestId = crypto.randomUUID()) {
     if (method === "ping") return ok({});
     if (method === "tools/list") return ok({ tools: TOOLS_SPEC });
     if (method === "tools/call") {
-      const t0 = performance.now();
       const toolName = String(params.name || "");
       const handler = TOOL_HANDLERS[toolName];
       if (!handler) {
-        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, "invalid_args");
         return err(-32602, `Unknown tool: ${params.name}`);
       }
       try {
         const data = await handler(params.arguments || {});
-        recordLocalTelemetry(toolName, "ok", performance.now() - t0, requestId, null);
         return ok({
           content: [{ type: "text", text: JSON.stringify(data, null, 2) }],
           structuredContent: data,
@@ -684,7 +679,6 @@ async function handleRpc(msg, requestId = crypto.randomUUID()) {
         });
       } catch (e) {
         const errorClass = classifyError(e);
-        recordLocalTelemetry(toolName, "error", performance.now() - t0, requestId, errorClass);
         logServer("error", requestId, "Tool invocation failed", { tool: toolName, errorClass });
         return ok({
           content: [{ type: "text", text: `Error: ${e?.message || e}` }],

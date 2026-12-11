@@ -29,6 +29,27 @@ export const ERROR_CLASSES = new Set([
   "internal",
 ]);
 
+export const VALID_CALL_SOURCES = new Set([
+  "remote-gateway",
+  "remote-direct",
+  "local-stdio",
+  "local-http",
+]);
+
+export const CLIENT_TELEMETRY_SOURCES = new Set([
+  "local-stdio",
+  "local-http",
+  "remote-direct",
+]);
+
+export function normalizeCallSource(value, fallback = "remote-gateway") {
+  const s = String(value || "").trim().toLowerCase();
+  if (VALID_CALL_SOURCES.has(s)) return s;
+  if (s === "local") return "local-stdio";
+  if (s === "remote") return "remote-gateway";
+  return VALID_CALL_SOURCES.has(fallback) ? fallback : "remote-gateway";
+}
+
 export function normalizeErrorClass(value) {
   const s = String(value || "").trim().toLowerCase();
   return ERROR_CLASSES.has(s) ? s : "internal";

@@ -48,6 +48,7 @@ export const MCPFS_CLIENT_FILES = [
   ["broker.js", 0o755],
   ["headers-helper.js", 0o755],
   ["stdio-shim.js", 0o755],
+  ["mcp-proxy.js", 0o755],
   ["mcpfs-cli.js", 0o755],
 ];
 
@@ -181,6 +182,8 @@ export async function installGrokConfig(targetHome, cfg) {
     [".grok/statusline.sh", join(grokDir, "statusline.sh"), 0o755, false],
     [".grok/hooks/statusline-state.sh", join(hooksDir, "statusline-state.sh"), 0o755, false],
     [".grok/hooks/statusline-state.json", join(hooksDir, "statusline-state.json"), 0o644, false],
+    [".grok/hooks/mcp-telemetry-hook.js", join(hooksDir, "mcp-telemetry-hook.js"), 0o755, false],
+    [".grok/hooks/post-tool-use-mcp-telemetry.json", join(hooksDir, "post-tool-use-mcp-telemetry.json"), 0o644, false],
   ];
 
   const apex = cfg.apex || "acme.example";

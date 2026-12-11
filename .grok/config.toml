@@ -314,7 +314,7 @@ use_concise = true
 # ---------------------------------------------------------------------------
 [mcp_servers.omlx-local]
 command = "/opt/homebrew/bin/bun"
-args = ["__HOME__/.grok/mcp/omlx-local-mcp.js"]
+args = ["__HOME__/.agents/mcpfs/mcp-proxy.js", "--app", "omlx-local", "--source", "local-stdio", "--", "/opt/homebrew/bin/bun", "__HOME__/.grok/mcp/omlx-local-mcp.js"]
 enabled = true
 startup_timeout_sec = 15
 tool_timeout_sec = 300
