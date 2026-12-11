@@ -1,6 +1,6 @@
 # Future Architecture: High-Concurrency Parallel Orchestrator
 
-Design notes for scaling autonomous coding workers to ~100 concurrent agents per repository. *(Enforceable day-to-day agent rules live in `.agents/rules/03-parallel-workers.md`.)*
+Design notes for scaling autonomous coding workers to ~100 concurrent agents per repository. *(Enforceable day-to-day agent rules live in `.agents/rules/03-parallel-workers.md`; the concrete Open Factory Spec `v0.1` manifest and Bun runtime live in [`factory.yaml`](../factory.yaml), [`workers/`](../workers/), [`stages/`](../stages/), [`scorers/`](../scorers/), [`benchmarks/`](../benchmarks/), and [`scripts/ofs.js`](../scripts/ofs.js) — verify via `bun scripts/ofs.js validate`.)*
 
 ## Target Platform Primitives
 

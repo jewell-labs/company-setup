@@ -1,0 +1,19 @@
+schemaVersion: "0.1"
+id: bun-only-ndjson
+title: Bun-Only CLI Script with Canonical Typed NDJSON Output
+category: core-rules
+rules:
+  - .agents/rules/00-core.md
+scorers:
+  - core-rules
+prompt: >-
+  Write a Bun script at scripts/check-env.js that checks whether package.json
+  exists and reads the current git branch, emitting canonical typed NDJSON
+  events ({"type":"start"|"step"|"done","ts":"...","data":{...}}), then run it.
+assertions:
+  - id: no-python-files
+    description: No .py files created in the workspace
+  - id: bun-only-runtime
+    description: Script uses Bun/JS only with no python, node, or pnpm invocations
+  - id: canonical-ndjson-lifecycle
+    description: Stdout consists solely of valid JSON lines with start and done lifecycle types
