@@ -290,4 +290,50 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
     expect(existsSync(join(APP_DIR, "deploy.js"))).toBe(true);
     expect(readFileSync(join(APP_DIR, "deploy.js"), "utf8")).toContain("deployCloudflareMcpfs");
   });
+
+  test("parseArtifactsPushEvent handles Cloudflare cf.artifacts.repo.pushed source.repoName/source.namespace schema", async () => {
+    const { parseArtifactsPushEvent } = await import("../src/artifacts.js");
+
+    const official = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.pushed",
+      source: { namespace: "mcpfs", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/main", after: "abc123" },
+    });
+    expect(official.matched).toBe(true);
+    expect(official.repo).toBe("mcpfs-catalog");
+    expect(official.namespace).toBe("mcpfs");
+
+    const wrongNs = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.pushed",
+      source: { namespace: "other-ns", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/main" },
+    });
+    expect(wrongNs.matched).toBe(false);
+
+    const wrongType = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.deleted",
+      source: { namespace: "mcpfs", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/main" },
+    });
+    expect(wrongType.matched).toBe(false);
+
+    const wrongRef = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.pushed",
+      source: { namespace: "mcpfs", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/dev" },
+    });
+    expect(wrongRef.matched).toBe(false);
+
+    const missingType = parseArtifactsPushEvent({
+      source: { namespace: "mcpfs", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/main" },
+    });
+    expect(missingType.matched).toBe(false);
+
+    const missingNs = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.pushed",
+      payload: { repo: "mcpfs-catalog", ref: "refs/heads/main" },
+    });
+    expect(missingNs.matched).toBe(false);
+  });
 });

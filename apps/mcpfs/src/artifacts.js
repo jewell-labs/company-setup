@@ -187,3 +187,32 @@ export async function reconcileArtifactsCatalog({ stub, snapshot, pruneMissing =
 
   return { ok: errors.length === 0, synced, deleted, errors };
 }
+
+export function parseArtifactsPushEvent(
+  ev,
+  {
+    pinnedRepo = "mcpfs-catalog",
+    pinnedNamespace = "mcpfs",
+    pinnedRef = "refs/heads/main",
+  } = {},
+) {
+  const body = ev && typeof ev === "object" ? ev : {};
+  const eventType = String(body.type || "").trim();
+  const eventRepo = String(body.source?.repoName || body.payload?.repo || "").trim();
+  const eventNamespace = String(body.source?.namespace || "").trim();
+  const eventRef = String(body.payload?.ref || "").trim();
+  const after = String(body.payload?.after || "").trim();
+
+  const typeOk = eventType === "cf.artifacts.repo.pushed";
+  const nsOk = eventNamespace === pinnedNamespace;
+  const matched = typeOk && nsOk && eventRepo === pinnedRepo && eventRef === pinnedRef;
+
+  return {
+    matched,
+    eventType,
+    namespace: eventNamespace,
+    repo: eventRepo,
+    ref: eventRef,
+    after,
+  };
+}

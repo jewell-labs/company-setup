@@ -10,11 +10,7 @@ skills:
   - security-audit
 x-checks:
   - id: pre-commit-hygiene
-    kind: command
-    command:
-      - bun
-      - scripts/pre-commit-check.js
-      - --all
+    kind: pre-commit-hygiene
     weight: 0.6
     description: Repo-wide pre-commit-check.js --all passes with zero violations
   - id: no-inline-secrets-in-factory

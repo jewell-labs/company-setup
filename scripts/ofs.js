@@ -637,7 +637,7 @@ export function inspectFactory(rootDir = DEFAULT_ROOT) {
   };
 }
 
-function runSingleCheck(check, targetDir, getTargetFiles) {
+function runSingleCheck(check, targetDir, getTargetFiles, rootDir = DEFAULT_ROOT) {
   const weight = typeof check.weight === "number" && Number.isFinite(check.weight) && check.weight > 0 ? check.weight : 1;
 
   if (check.kind === "path-exists") {
@@ -717,6 +717,31 @@ function runSingleCheck(check, targetDir, getTargetFiles) {
       weight,
       pass,
       detail: pass ? `exit 0 (${check.command.join(" ")})` : `exit ${r.exitCode}: ${stderr.slice(0, 180)}`,
+    };
+  }
+
+  if (check.kind === "pre-commit-hygiene") {
+    const scriptPath = resolve(rootDir, "scripts/pre-commit-check.js");
+    if (!existsSync(scriptPath)) {
+      return { id: check.id, kind: check.kind, weight, pass: false, detail: `trusted hygiene script missing: ${scriptPath}` };
+    }
+    const r = Bun.spawnSync([process.execPath, scriptPath, "--all", "--root", targetDir], {
+      cwd: rootDir,
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 120_000,
+    });
+    const pass = r.exitCode === 0;
+    const stderr = new TextDecoder().decode(r.stderr || new Uint8Array()).trim();
+    const stdout = new TextDecoder().decode(r.stdout || new Uint8Array()).trim();
+    return {
+      id: check.id,
+      kind: check.kind,
+      weight,
+      pass,
+      detail: pass
+        ? `exit 0 (trusted pre-commit-check.js --all --root ${targetDir})`
+        : `exit ${r.exitCode}: ${(stderr || stdout).slice(0, 180)}`,
     };
   }
 
@@ -928,7 +953,7 @@ export async function runScorer(
   const results = [];
 
   for (const check of checks) {
-    const res = runSingleCheck(check, resolvedTarget, getTargetFiles);
+    const res = runSingleCheck(check, resolvedTarget, getTargetFiles, rootDir);
     results.push(res);
     emit?.("step", { scorer: slug, check: res.id, pass: res.pass, detail: res.detail });
   }

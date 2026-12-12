@@ -331,6 +331,55 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
     try { rmSync(deployConfigPath, { force: true }); } catch {}
   }
 
+  if (accountId && !cfg.skipAccess) {
+    try {
+      const subs = await cfApi(cfToken, `/accounts/${accountId}/event_subscriptions/subscriptions`);
+      const list = Array.isArray(subs) ? subs : [];
+      const queueName = "mcpfs-artifacts-events";
+      const repoName = String(baseWrangler?.vars?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
+      const namespace = String(baseWrangler?.vars?.ARTIFACTS_CATALOG_NAMESPACE || "mcpfs").trim();
+      const existingSub = list.find(
+        (s) =>
+          s?.source?.type === "artifacts.repo" &&
+          (s?.source?.namespace === namespace || s?.source?.source_namespace === namespace) &&
+          (s?.source?.repo_name === repoName || s?.source?.repoName === repoName) &&
+          s?.destination?.queue_name === queueName,
+      );
+      if (existingSub) {
+        pass(`Artifacts event subscription verified (${existingSub.name || existingSub.id} -> ${queueName})`);
+      } else {
+        const subRes = sh(
+          [
+            "bunx",
+            "wrangler",
+            "queues",
+            "subscription",
+            "create",
+            queueName,
+            "--source",
+            "artifacts.repo",
+            "--source-namespace",
+            namespace,
+            "--source-repo-name",
+            repoName,
+            "--events",
+            "pushed",
+            "--name",
+            "mcpfs-catalog-pushed",
+          ],
+          { cwd: APP_DIR, env: cfEnv },
+        );
+        if (subRes.ok) {
+          pass(`Created Artifacts event subscription (${namespace}/${repoName} pushed -> ${queueName})`);
+        } else {
+          warn(`Artifacts event subscription creation skipped/failed: ${(subRes.stderr || subRes.stdout).slice(0, 220)}`);
+        }
+      }
+    } catch (err) {
+      warn(`Artifacts event subscription check skipped/failed: ${err.message}`);
+    }
+  }
+
   let healthOk = false;
   for (let i = 0; i < 6; i++) {
     try {

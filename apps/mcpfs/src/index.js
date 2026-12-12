@@ -14,7 +14,7 @@
  *   - Static Assets SPA fallback
  */
 
-import { loadSnapshotFromBinding, reconcileArtifactsCatalog } from "./artifacts.js";
+import { loadSnapshotFromBinding, parseArtifactsPushEvent, reconcileArtifactsCatalog } from "./artifacts.js";
 import { handleMcpPost } from "./mcp.js";
 import {
   handleOAuthAuthorize,
@@ -317,24 +317,28 @@ export default {
     const service = env?.APP_NAME || "mcpfs";
     const stub = getAccountStub(env);
     const pinnedRepo = String(env?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
+    const pinnedNamespace = String(env?.ARTIFACTS_CATALOG_NAMESPACE || "mcpfs").trim();
     const pinnedRef = String(env?.ARTIFACTS_CATALOG_REF || "refs/heads/main").trim();
 
     for (const msg of batch.messages) {
       try {
         const ev = msg.body || {};
-        const eventRepo = String(ev.payload?.repo || "").trim();
-        const eventRef = String(ev.payload?.ref || "").trim();
+        const parsed = parseArtifactsPushEvent(ev, { pinnedRepo, pinnedNamespace, pinnedRef });
         logJson("info", requestId, service, "Received Artifacts push event", {
-          eventType: ev.type || "cf.artifacts.repo.pushed",
-          repo: eventRepo,
-          ref: eventRef,
-          after: ev.payload?.after || "",
+          eventType: parsed.eventType,
+          namespace: parsed.namespace,
+          repo: parsed.repo,
+          ref: parsed.ref,
+          after: parsed.after,
         });
 
-        if (eventRepo !== pinnedRepo || eventRef !== pinnedRef) {
+        if (!parsed.matched) {
           logJson("info", requestId, service, "Ignored non-catalog or non-default-branch Artifacts push", {
-            repo: eventRepo,
-            ref: eventRef,
+            eventType: parsed.eventType,
+            namespace: parsed.namespace,
+            repo: parsed.repo,
+            ref: parsed.ref,
+            expectedNamespace: pinnedNamespace,
             expectedRepo: pinnedRepo,
             expectedRef: pinnedRef,
           });
@@ -342,10 +346,7 @@ export default {
           continue;
         }
 
-        const snapshot =
-          ev.payload?.snapshot && typeof ev.payload.snapshot === "object"
-            ? ev.payload.snapshot
-            : await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, ev.payload?.after || "main");
+        const snapshot = await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, parsed.after || "main");
         if (snapshot) {
           const res = await reconcileArtifactsCatalog({
             stub,

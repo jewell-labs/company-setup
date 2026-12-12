@@ -23,8 +23,8 @@ function emit(type, data = {}) {
   process.stdout.write(JSON.stringify({ type, ts: new Date().toISOString(), ...data }) + "\n");
 }
 
-function sh(cmd) {
-  const r = Bun.spawnSync(cmd, { cwd: REPO_ROOT, stdout: "pipe", stderr: "pipe" });
+function sh(cmd, cwd = REPO_ROOT) {
+  const r = Bun.spawnSync(cmd, { cwd, stdout: "pipe", stderr: "pipe" });
   return {
     ok: r.exitCode === 0,
     stdout: new TextDecoder().decode(r.stdout || new Uint8Array()),
@@ -170,12 +170,12 @@ function buildRules(dynamicTerms) {
   return rules;
 }
 
-function getFiles(mode) {
+function getFiles(mode, targetRoot) {
   const args =
     mode === "all"
       ? ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"]
       : ["git", "diff", "--cached", "--name-only", "-z", "--diff-filter=ACMR"];
-  const r = sh(args);
+  const r = sh(args, targetRoot);
   if (!r.ok) {
     emit("error", { check: "pre-commit-hygiene", mode, message: `Git file enumeration failed: ${args.join(" ")}` });
     process.exit(1);
@@ -183,9 +183,17 @@ function getFiles(mode) {
   return r.stdout.split("\0").filter(Boolean);
 }
 
-function isGitSubmodule(file) {
-  const r = sh(["git", "ls-files", "--stage", "-z", "--", file]);
+function isGitSubmodule(file, targetRoot) {
+  const r = sh(["git", "ls-files", "--stage", "-z", "--", file], targetRoot);
   return r.ok && r.stdout.startsWith("160000 ");
+}
+
+function parseRootArg(argv) {
+  const idx = argv.indexOf("--root");
+  if (idx !== -1 && argv[idx + 1]) {
+    return resolve(argv[idx + 1]);
+  }
+  return REPO_ROOT;
 }
 
 function checkEmails(line) {
@@ -200,13 +208,15 @@ function checkEmails(line) {
 
 function main() {
   const mode = process.argv.includes("--all") ? "all" : "staged";
-  const files = getFiles(mode);
+  const targetRoot = parseRootArg(process.argv);
+  const files = getFiles(mode, targetRoot);
   const dynamicTerms = loadDynamicForbiddenTerms();
   const rules = buildRules(dynamicTerms);
 
   emit("start", {
     check: "pre-commit-hygiene",
     mode,
+    root: targetRoot,
     fileCount: files.length,
     dynamicTermCount: dynamicTerms.length,
   });
@@ -214,7 +224,7 @@ function main() {
   const violations = [];
 
   for (const file of files) {
-    const absPath = join(REPO_ROOT, file);
+    const absPath = join(targetRoot, file);
     if (mode === "all" && !existsSync(absPath)) continue;
     const base = basename(file);
     if (FORBIDDEN_FILENAMES.has(base) || base.startsWith(".env.") || FORBIDDEN_EXTS.some((ext) => base.endsWith(ext))) {
@@ -227,9 +237,9 @@ function main() {
     let text;
     try {
       if (mode === "staged") {
-        if (isGitSubmodule(file)) continue;
+        if (isGitSubmodule(file, targetRoot)) continue;
         // Read directly from the Git index blob (never working tree) to prevent TOCTOU bypasses.
-        const blob = sh(["git", "show", `:${file}`]);
+        const blob = sh(["git", "show", `:${file}`], targetRoot);
         if (!blob.ok) {
           const v = {
             file,
