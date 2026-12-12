@@ -6,13 +6,11 @@
 import {
   existsSync,
   lstatSync,
-  mkdirSync,
   readdirSync,
   readFileSync,
   realpathSync,
   rmSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -27,7 +25,12 @@ import {
   section,
   sh,
 } from "./common.js";
-import { assertNoSymlinkPath, ensureSafeDir, writeFileAtomicNoFollow } from "./safe-fs.js";
+import {
+  assertNoSymlinkPath,
+  ensureSafeDir,
+  unlinkRegularFileNoFollow,
+  writeFileAtomicNoFollow,
+} from "./safe-fs.js";
 import { ensurePinnedGrok, verifyAllPinnedVersions } from "./versions.js";
 
 const SECURITY_AUDIT_REPO_URL = "https://github.com/cloudflare/security-audit-skill.git";
@@ -77,10 +80,11 @@ export async function installOrUpdateSecurityAuditSkill(targetHome, cfg) {
   const dstDir = join(agentsSkillsDir, "security-audit");
   const tmpDstDir = join(agentsSkillsDir, `.security-audit.tmp-${process.pid}`);
 
-  mkdirSync(dirname(cacheRepoDir), { recursive: true });
-  mkdirSync(agentsSkillsDir, { recursive: true });
+  ensureSafeDir(targetHome, dirname(cacheRepoDir));
+  ensureSafeDir(targetHome, agentsSkillsDir);
 
   if (!existsSync(join(cacheRepoDir, ".git"))) {
+    assertNoSymlinkPath(targetHome, cacheRepoDir);
     rmSync(cacheRepoDir, { recursive: true, force: true });
     const init = sh(["git", "init", cacheRepoDir]);
     if (!init.ok) die(`Failed to init cache repo for ${SECURITY_AUDIT_GITHUB_REPO}: ${init.stderr}`);
@@ -105,11 +109,13 @@ export async function installOrUpdateSecurityAuditSkill(targetHome, cfg) {
   }
 
   // Copy with links resolved (per Cloudflare's install instructions; never symlink to live git clone)
+  assertNoSymlinkPath(targetHome, tmpDstDir);
   rmSync(tmpDstDir, { recursive: true, force: true });
   const cpRes = sh(["cp", "-rL", srcSkillDir, tmpDstDir]);
   if (!cpRes.ok) die(`Failed to copy security-audit skill: ${cpRes.stderr}`);
-  writeFileSync(join(tmpDstDir, ".commit"), sha + "\n", "utf8");
+  writeFileAtomicNoFollow(targetHome, join(tmpDstDir, ".commit"), Buffer.from(sha + "\n", "utf8"), 0o644);
 
+  assertNoSymlinkPath(targetHome, dstDir);
   rmSync(dstDir, { recursive: true, force: true });
   const mvRes = sh(["mv", tmpDstDir, dstDir]);
   if (!mvRes.ok) die(`Failed to activate security-audit skill at ${dstDir}: ${mvRes.stderr}`);
@@ -215,7 +221,7 @@ export async function installGrokConfig(targetHome, cfg) {
     for (const name of readdirSync(rulesDir)) {
       if (/^\d{2}-.*\.md$/.test(name) && !allowedRules.has(name)) {
         try {
-          rmSync(join(rulesDir, name), { force: true });
+          unlinkRegularFileNoFollow(targetHome, join(rulesDir, name));
           say(`Removed obsolete rule ${join(rulesDir, name)}`);
         } catch {}
       }
@@ -296,13 +302,23 @@ export async function installGrokConfig(targetHome, cfg) {
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, ".git"))) {
     const gitHead = sh(["git", "-C", SCRIPT_DIR, "rev-parse", "HEAD"]);
     if (gitHead.ok && gitHead.stdout.trim()) {
-      writeFileSync(join(grokDir, "company-setup.commit"), gitHead.stdout.trim() + "\n", "utf8");
+      writeFileAtomicNoFollow(
+        targetHome,
+        join(grokDir, "company-setup.commit"),
+        Buffer.from(gitHead.stdout.trim() + "\n", "utf8"),
+        0o644,
+      );
     }
     const remoteUrl = sh(["git", "-C", SCRIPT_DIR, "remote", "get-url", "origin"]);
     let ghRepo = cfg.repo || "";
     const m = remoteUrl.ok ? remoteUrl.stdout.trim().match(/github\.com[:/]([^/]+\/[^/.]+)(?:\.git)?$/i) : null;
     if (m) ghRepo = m[1];
-    writeFileSync(join(grokDir, "company-setup.repo"), JSON.stringify({ dir: SCRIPT_DIR, repo: ghRepo }, null, 2) + "\n", "utf8");
+    writeFileAtomicNoFollow(
+      targetHome,
+      join(grokDir, "company-setup.repo"),
+      Buffer.from(JSON.stringify({ dir: SCRIPT_DIR, repo: ghRepo }, null, 2) + "\n", "utf8"),
+      0o644,
+    );
     if (existsSync(join(SCRIPT_DIR, ".githooks"))) {
       sh(["git", "-C", SCRIPT_DIR, "config", "core.hooksPath", ".githooks"]);
     }

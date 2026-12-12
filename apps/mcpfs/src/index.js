@@ -197,14 +197,22 @@ async function handleApiRequest(request, env, stub, principal, url, requestId, s
       return jsonResponse(requestId, { error: "Operator authorization required for prune_missing" }, 403);
     }
     const pinnedRepo = String(env?.ARTIFACTS_CATALOG_REPO || "mcpfs-catalog").trim();
-    const snapshot =
-      body.data?.snapshot && typeof body.data.snapshot === "object"
-        ? body.data.snapshot
-        : await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, body.data?.ref || "main");
+    let snapshot = null;
+    let snapshotComplete = true;
+    if (body.data?.snapshot && typeof body.data.snapshot === "object") {
+      snapshot = body.data.snapshot;
+      snapshotComplete = true;
+    } else {
+      const loaded = await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, body.data?.ref || "main");
+      if (loaded) {
+        snapshot = loaded.filesMap;
+        snapshotComplete = loaded.complete;
+      }
+    }
     if (!snapshot) {
       return jsonResponse(requestId, { error: "No catalog snapshot provided and ARTIFACTS binding unavailable" }, 400);
     }
-    const res = await reconcileArtifactsCatalog({ stub, snapshot, pruneMissing });
+    const res = await reconcileArtifactsCatalog({ stub, snapshot, pruneMissing, snapshotComplete });
     logJson("info", requestId, service, "Reconciled Artifacts catalog", {
       syncedCount: res.synced.length,
       deletedCount: res.deleted.length,
@@ -346,12 +354,13 @@ export default {
           continue;
         }
 
-        const snapshot = await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, parsed.after || "main");
-        if (snapshot) {
+        const loaded = await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, parsed.after || "main");
+        if (loaded) {
           const res = await reconcileArtifactsCatalog({
             stub,
-            snapshot,
-            pruneMissing: Boolean(ev.payload?.prune_missing ?? true),
+            snapshot: loaded.filesMap,
+            pruneMissing: Boolean(ev.payload?.prune_missing ?? false),
+            snapshotComplete: loaded.complete,
           });
           logJson("info", requestId, service, "Artifacts queue projection applied", {
             syncedCount: res.synced.length,

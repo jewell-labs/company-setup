@@ -141,6 +141,7 @@ export function parseCatalogSnapshot(filesMap = {}) {
 
 /**
  * Load `apps/` snapshot files in parallel from a Cloudflare `ARTIFACTS` binding.
+ * Returns `{ filesMap, complete, errors }` — `complete` is false if any listed path failed to load.
  */
 export async function loadSnapshotFromBinding(artifactsBinding, repoName = "mcpfs-catalog", ref = "main") {
   if (!artifactsBinding) return null;
@@ -153,18 +154,36 @@ export async function loadSnapshotFromBinding(artifactsBinding, repoName = "mcpf
     .filter((p) => p && (p.endsWith("/manifest.json") || p.endsWith(".js")));
 
   const filesMap = {};
+  const errors = [];
   await Promise.all(
     relevant.map(async (filePath) => {
-      const raw = await repo.readFile(filePath, { ref });
-      if (typeof raw === "string") filesMap[filePath] = raw;
-      else if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) filesMap[filePath] = new TextDecoder().decode(raw);
+      try {
+        const raw = await repo.readFile(filePath, { ref });
+        if (typeof raw === "string") filesMap[filePath] = raw;
+        else if (raw instanceof ArrayBuffer || ArrayBuffer.isView(raw)) filesMap[filePath] = new TextDecoder().decode(raw);
+        else errors.push({ path: filePath, error: "unreadable_artifact_content" });
+      } catch {
+        errors.push({ path: filePath, error: "artifact_read_failed" });
+      }
     })
   );
-  return filesMap;
+  return { filesMap, complete: errors.length === 0, errors };
 }
 
-export async function reconcileArtifactsCatalog({ stub, snapshot, pruneMissing = false }) {
-  const { apps, errors } = parseCatalogSnapshot(snapshot);
+export async function reconcileArtifactsCatalog({
+  stub,
+  snapshot,
+  pruneMissing = false,
+  snapshotComplete = true,
+}) {
+  const filesMap = snapshot && typeof snapshot === "object" && snapshot.filesMap && typeof snapshot.filesMap === "object"
+    ? snapshot.filesMap
+    : snapshot;
+  const complete = snapshot && typeof snapshot === "object" && typeof snapshot.complete === "boolean"
+    ? snapshot.complete
+    : snapshotComplete;
+
+  const { apps, errors } = parseCatalogSnapshot(filesMap);
   const synced = [];
   const deleted = [];
 
@@ -174,13 +193,18 @@ export async function reconcileArtifactsCatalog({ stub, snapshot, pruneMissing =
     else errors.push({ app: appPayload.app, error: res.error || "syncApp rejected" });
   }
 
-  if (pruneMissing && errors.length === 0) {
-    const activeSet = new Set(apps.map((a) => a.app));
-    const current = await stub.listApps();
-    for (const existing of current?.apps || []) {
-      if (!activeSet.has(existing.app)) {
-        await stub.deleteApp(existing.app);
-        deleted.push(existing.app);
+  if (pruneMissing) {
+    const entryCount = Object.keys(filesMap || {}).length;
+    if (!complete || entryCount === 0) {
+      errors.push({ error: "Refusing prune_missing on incomplete or empty catalog snapshot" });
+    } else if (errors.length === 0) {
+      const activeSet = new Set(apps.map((a) => a.app));
+      const current = await stub.listApps();
+      for (const existing of current?.apps || []) {
+        if (!activeSet.has(existing.app)) {
+          await stub.deleteApp(existing.app);
+          deleted.push(existing.app);
+        }
       }
     }
   }

@@ -3,7 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { stageChildApp } from "../client/mcpfs-cli.js";
-import { parseCatalogSnapshot } from "../src/artifacts.js";
+import {
+  loadSnapshotFromBinding,
+  parseCatalogSnapshot,
+  reconcileArtifactsCatalog,
+} from "../src/artifacts.js";
 import { sha256Base64Url } from "../src/security.js";
 
 const APP_DIR = resolve(import.meta.dir, "..");
@@ -63,6 +67,73 @@ describe("Artifacts mcpfs-catalog snapshot parser (Phase 4)", () => {
     expect(parsed.errors.length).toBe(2);
     expect(parsed.errors.some((e) => e.app === "bad-secret" && /Secret pattern/i.test(e.error))).toBe(true);
     expect(parsed.errors.some((e) => e.app === "bad-collision" && /collision/i.test(e.error))).toBe(true);
+  });
+
+  test("incomplete binding snapshot refuses prune_missing and never calls deleteApp", async () => {
+    const binding = {
+      async listFiles() {
+        return ["apps/keep/manifest.json", "apps/ghost/manifest.json"];
+      },
+      async readFile(path) {
+        if (path.includes("ghost")) throw new Error("read failed");
+        return JSON.stringify({
+          $schema_version: "2.0",
+          app: "keep",
+          servers: { helpers: { mode: "bundled-ts" } },
+        });
+      },
+    };
+    const loaded = await loadSnapshotFromBinding(binding);
+    expect(loaded.complete).toBe(false);
+    expect(loaded.errors.some((e) => e.path?.includes("ghost"))).toBe(true);
+
+    const deleted = [];
+    const stub = {
+      async syncApp(payload) {
+        return { ok: true, app: payload.app, tool_count: 0, catalog_version: 1 };
+      },
+      async listApps() {
+        return { apps: [{ app: "keep" }, { app: "victim" }] };
+      },
+      async deleteApp(app) {
+        deleted.push(app);
+        return { ok: true };
+      },
+    };
+    const res = await reconcileArtifactsCatalog({
+      stub,
+      snapshot: loaded.filesMap,
+      pruneMissing: true,
+      snapshotComplete: loaded.complete,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => /Refusing prune_missing/i.test(e.error))).toBe(true);
+    expect(deleted).toEqual([]);
+  });
+
+  test("empty snapshot refuses prune_missing", async () => {
+    const deleted = [];
+    const stub = {
+      async syncApp() {
+        return { ok: true, app: "x", tool_count: 0, catalog_version: 1 };
+      },
+      async listApps() {
+        return { apps: [{ app: "victim" }] };
+      },
+      async deleteApp(app) {
+        deleted.push(app);
+        return { ok: true };
+      },
+    };
+    const res = await reconcileArtifactsCatalog({
+      stub,
+      snapshot: {},
+      pruneMissing: true,
+      snapshotComplete: true,
+    });
+    expect(res.ok).toBe(false);
+    expect(res.errors.some((e) => /Refusing prune_missing/i.test(e.error))).toBe(true);
+    expect(deleted).toEqual([]);
   });
 });
 

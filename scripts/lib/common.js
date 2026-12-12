@@ -21,6 +21,7 @@ import {
 import { homedir, hostname, tmpdir, totalmem, userInfo } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash } from "node:crypto";
+import { assertNoSymlinkPath, writeFileAtomicNoFollow } from "./safe-fs.js";
 
 export const SCRIPT_DIR = (() => {
   try {
@@ -247,9 +248,13 @@ export function sha256Files(paths) {
   return h.digest("hex");
 }
 
-export function writeFileAtomic(filePath, data, mode = 0o600) {
-  mkdirSync(dirname(filePath), { recursive: true });
+export function writeFileAtomic(filePath, data, mode = 0o600, rootDir = null) {
   const raw = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data);
+  if (rootDir) {
+    writeFileAtomicNoFollow(rootDir, filePath, raw, mode);
+    return;
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
   const tmp = join(dirname(filePath), `.${basename(filePath)}.tmp.${process.pid}`);
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC;
   const fd = openSync(tmp, flags, mode);
@@ -265,9 +270,23 @@ export function writeFileAtomic(filePath, data, mode = 0o600) {
   chmodSync(filePath, mode);
 }
 
-export function writeIfChanged(filePath, data, mode) {
-  mkdirSync(dirname(filePath), { recursive: true });
+export function writeIfChanged(filePath, data, mode, rootDir = null) {
   const raw = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data);
+  if (rootDir) {
+    assertNoSymlinkPath(rootDir, filePath);
+    if (existsSync(filePath)) {
+      try {
+        const cur = readFileSync(filePath);
+        if (cur.equals(raw)) {
+          chmodSync(filePath, mode);
+          return false;
+        }
+      } catch {}
+    }
+    writeFileAtomicNoFollow(rootDir, filePath, raw, mode);
+    return true;
+  }
+  mkdirSync(dirname(filePath), { recursive: true });
   if (existsSync(filePath)) {
     try {
       const cur = readFileSync(filePath);

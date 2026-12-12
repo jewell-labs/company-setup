@@ -7,9 +7,9 @@
  * a version discrepancy or a newer upstream release available.
  */
 
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const HOME = homedir();
 const GROK_DIR = join(HOME, ".grok");
@@ -17,21 +17,89 @@ const VERSIONS_PATH = join(GROK_DIR, "versions.json");
 const CACHE_DIR = join(GROK_DIR, "cache");
 const CACHE_PATH = join(CACHE_DIR, "latest-versions.json");
 
+const SHELL_BINARIES = new Set([
+  "bash", "sh", "zsh", "dash", "fish", "csh", "tcsh", "ksh", "env",
+]);
+
+const MAX_REGEX_LEN = 200;
+
+export function assertSafeVersionsLock(path) {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    if (err?.code === "ENOENT") throw new Error(`versions.json missing: ${path}`);
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing symlinked or non-regular versions.json: ${path}`);
+  }
+}
+
+function assertSafeRegex(pattern) {
+  const src = String(pattern || "");
+  if (!src || src.length > MAX_REGEX_LEN) {
+    throw new Error(`Refusing versions.json regex (empty or >${MAX_REGEX_LEN} chars)`);
+  }
+  if (/\(\?[=!<]|\{[0-9]{3,}/.test(src)) {
+    throw new Error("Refusing versions.json regex with lookaround or large quantifiers");
+  }
+  try {
+    return new RegExp(src);
+  } catch (err) {
+    throw new Error(`Refusing invalid versions.json regex: ${err?.message || err}`);
+  }
+}
+
+function assertAllowlistedCommand(cmd) {
+  if (!Array.isArray(cmd) || cmd.length === 0 || cmd.length > 12) {
+    throw new Error("Refusing versions.json command: must be a non-empty argv array (max 12)");
+  }
+  const bin = String(cmd[0] || "");
+  const expandedHint = bin.replaceAll("__HOME__", HOME);
+  const base = basename(expandedHint);
+  if (SHELL_BINARIES.has(base) || SHELL_BINARIES.has(bin)) {
+    throw new Error(`Refusing versions.json command: shell binary '${bin}' is not on the allowlist`);
+  }
+  const homePrefixed = bin.startsWith("__HOME__/");
+  const simpleName = /^[A-Za-z0-9._+-]+$/.test(bin);
+  if (!homePrefixed && !simpleName) {
+    throw new Error(`Refusing versions.json command binary '${bin}' (allowlist: simple name or __HOME__/…)`);
+  }
+  if (homePrefixed && (bin.includes("..") || bin.includes("//"))) {
+    throw new Error(`Refusing versions.json command path traversal: ${bin}`);
+  }
+  for (const arg of cmd.slice(1)) {
+    const a = String(arg);
+    if (a === "-c" || a === "--command" || a === "-e" || a === "--eval" || a === "-p" || a === "--print") {
+      throw new Error(`Refusing versions.json command: unsupported flag '${a}'`);
+    }
+  }
+  return cmd.map((c) => String(c).replaceAll("__HOME__", HOME));
+}
+
+/** Spawn an allowlisted package version probe; returns matched version or null. */
+export function runPackageCommand(spec) {
+  const argv = assertAllowlistedCommand(spec.command);
+  const re = assertSafeRegex(spec.regex);
+  try {
+    const res = Bun.spawnSync(argv, { stdout: "pipe", stderr: "pipe" });
+    if (res.exitCode !== 0) return null;
+    const out = new TextDecoder().decode(res.stdout) + "\n" + new TextDecoder().decode(res.stderr);
+    const m = out.match(re);
+    return m ? m[1].trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function isHostMachine() {
   return existsSync(join(HOME, ".omlx", "bin", "omlx"));
 }
 
 function getInstalledVersion(spec) {
-  const cmd = spec.command.map((c) => c.replaceAll("__HOME__", HOME));
-  try {
-    const res = Bun.spawnSync(cmd, { stdout: "pipe", stderr: "pipe" });
-    if (res.exitCode !== 0) return null;
-    const out = new TextDecoder().decode(res.stdout) + "\n" + new TextDecoder().decode(res.stderr);
-    const m = out.match(new RegExp(spec.regex));
-    return m ? m[1].trim() : null;
-  } catch {
-    return null;
-  }
+  // Allowlist / regex failures throw (fail closed); spawn/match failures return null.
+  return runPackageCommand(spec);
 }
 
 async function fetchUpstreamLatest(upstream) {
@@ -100,6 +168,13 @@ async function main() {
     return;
   }
 
+  try {
+    assertSafeVersionsLock(VERSIONS_PATH);
+  } catch {
+    process.stdout.write("{}\n");
+    return;
+  }
+
   const lock = JSON.parse(readFileSync(VERSIONS_PATH, "utf8"));
   const packages = lock.packages || {};
   const host = isHostMachine();
@@ -111,7 +186,13 @@ async function main() {
     : await getUpstreamMap(packages, lock.upstream_check_ttl_hours || 24);
 
   for (const [name, spec] of Object.entries(packages)) {
-    const installed = getInstalledVersion(spec);
+    let installed = null;
+    try {
+      installed = getInstalledVersion(spec);
+    } catch (err) {
+      discrepancies.push(`- ${name}: REFUSED unsafe command/regex (${err?.message || err})`);
+      continue;
+    }
     const optionalHere = !host && Boolean(spec.optional_on_client);
 
     if (!installed) {
@@ -159,4 +240,6 @@ async function main() {
   process.stdout.write(JSON.stringify(out) + "\n");
 }
 
-await main();
+if (import.meta.main) {
+  await main();
+}

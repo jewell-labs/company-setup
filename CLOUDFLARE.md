@@ -124,7 +124,7 @@ sudo ~/.config/{company}/{host}-ssh/install-ssh-ca.sh
 That writes:
 
 - `/etc/ssh/cloudflare-access-ca.pub` — the Access SSH CA public key
-- `/etc/ssh/auth_principals/{user}` — allowed Access identities (the local part of each allowed email before `@`)
+- `/etc/ssh/auth_principals/{user}` — allowed Access identities, namespaced as `{company}:{email-local-part}` plus the full email (never bare local-part alone, so multi-company CAs on one host cannot collide on `alice`)
 - `/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf`:
   ```sshconfig
   TrustedUserCAKeys /etc/ssh/cloudflare-access-ca.pub

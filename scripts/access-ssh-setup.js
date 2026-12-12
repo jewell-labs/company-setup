@@ -99,6 +99,7 @@ async function main() {
     const token = keychainToken(company, sshUser);
 
     if (verifyOnly) {
+      const emailList = (process.env.EMAILS || "").split(",").map((p) => p.trim()).filter(Boolean);
       const failures = await verifyCloudflareAccess({
         token,
         account,
@@ -106,6 +107,7 @@ async function main() {
         host,
         omlxHost,
         omlxPort,
+        emails: emailList,
         onCheck(level, message) {
           emit("check", { level, message });
           if (OUTPUT_FORMAT !== "ndjson") console.log(`  [${level}] ${message}`);

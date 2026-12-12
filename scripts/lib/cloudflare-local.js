@@ -2,10 +2,10 @@
  * Local macOS Cloudflare Tunnel runner/SSH-CA staging, summary formatting, and edge probes.
  */
 
-import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { checkFail, checkPass, sh, shQuote, userHomeDir, writeIfChanged } from "./common.js";
+import { ensureSafeDir } from "./safe-fs.js";
 
 export const SESSION = "720h";
 export const TUNNEL_PROTOCOLS = new Set(["http2", "quic", "auto"]);
@@ -31,11 +31,29 @@ export function normalizeKeepaliveInt(label, raw, fallback) {
   return val;
 }
 
-function emailPrincipals(emails) {
+/**
+ * Build SSH auth_principals lines for Cloudflare Access short-lived certs.
+ * Emits `${companySlug}:${localPart}` (multi-company namespace) plus the full
+ * email (matches Access cert identity). Never emits bare local-part alone —
+ * that collides across companies when multiple CAs are trusted on one host.
+ */
+export function emailPrincipals(emails, { companySlug = "" } = {}) {
+  const slug = String(companySlug || "").trim().toLowerCase();
+  if (!slug) {
+    throw new Error("companySlug is required for auth_principals namespacing");
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug)) {
+    throw new Error(`invalid companySlug for auth_principals: ${companySlug}`);
+  }
   const seen = [];
   for (const email of emails) {
-    const local = email.split("@", 1)[0].trim();
-    if (local && !seen.includes(local)) seen.push(local);
+    const e = String(email || "").trim().toLowerCase();
+    if (!e.includes("@")) throw new Error(`EMAILS entry is not an email: ${email}`);
+    const local = e.split("@", 1)[0].trim();
+    if (!local) continue;
+    const prefixed = `${slug}:${local}`;
+    if (!seen.includes(prefixed)) seen.push(prefixed);
+    if (!seen.includes(e)) seen.push(e);
   }
   return seen;
 }
@@ -64,27 +82,27 @@ export function installLocal({
   const hostname = `${host}.${apex}`;
   const homeDir = userHomeDir(sshUser);
   const cfg = join(homeDir, ".config", company, `${host}-ssh`);
-  mkdirSync(cfg, { recursive: true });
-  chmodSync(cfg, 0o700);
+  ensureSafeDir(homeDir, cfg, 0o700);
 
   let changed = false;
-  changed = writeIfChanged(join(cfg, "tunnel.id"), `${tunnelId}\n`, 0o644) || changed;
-  changed = writeIfChanged(join(cfg, "tunnel.token"), runToken, 0o600) || changed;
+  changed = writeIfChanged(join(cfg, "tunnel.id"), `${tunnelId}\n`, 0o644, homeDir) || changed;
+  changed = writeIfChanged(join(cfg, "tunnel.token"), runToken, 0o600, homeDir) || changed;
 
   const runner = join(cfg, "run-tunnel.sh");
   const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel --protocol ${shQuote(protocol)} run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
-  changed = writeIfChanged(runner, script, 0o755) || changed;
+  changed = writeIfChanged(runner, script, 0o755, homeDir) || changed;
 
+  const stageHome = stageDir ? resolve(stageDir) : resolve(homedir());
   const caStageDir = stageDir || join(homedir(), ".config", company, `${host}-ssh-ca-stage`);
-  mkdirSync(caStageDir, { recursive: true, mode: 0o700 });
-  chmodSync(caStageDir, 0o700);
+  ensureSafeDir(stageHome, caStageDir, 0o700);
 
-  writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644);
+  writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644, stageHome);
   const principalsBody =
     `# Cloudflare Access identities allowed to log in as ${sshUser} via short-lived SSH certs.\n` +
-    emailPrincipals(emails).join("\n") +
+    `# Principals are namespaced as ${company}:<email-local-part> for multi-company CA isolation.\n` +
+    emailPrincipals(emails, { companySlug: company }).join("\n") +
     "\n";
-  writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644);
+  writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644, stageHome);
 
   const sshdDropin = [
     "# Trust Cloudflare Access short-lived SSH certificates (managed by company-setup CLOUDFLARE.md)",
@@ -99,7 +117,7 @@ export function installLocal({
     `ClientAliveCountMax ${aliveCountMax}`,
     "",
   ].join("\n");
-  writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644);
+  writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644, stageHome);
 
   const caInstaller = join(caStageDir, "install-ssh-ca.sh");
   const caInstallerBody = `#!/bin/zsh
@@ -112,6 +130,7 @@ fi
 
 STAGE=${shQuote(caStageDir)}
 SSH_USER=${shQuote(sshUser)}
+COMPANY=${shQuote(company)}
 ALLOWED_UID="\${SUDO_UID:-0}"
 
 for p in "$STAGE" "$STAGE/cloudflare-access-ca.pub" "$STAGE/auth_principals-$SSH_USER" "$STAGE/300-cloudflare-ssh-ca.conf"; do
@@ -136,27 +155,68 @@ CA_LINE="$(cat "$STAGE/cloudflare-access-ca.pub")"
 if ! grep -Fqx "$CA_LINE" /etc/ssh/cloudflare-access-ca.pub; then
   printf '%s\\n' "$CA_LINE" >> /etc/ssh/cloudflare-access-ca.pub
 fi
-install -o root -g wheel -m 644 "$STAGE/auth_principals-$SSH_USER" "/etc/ssh/auth_principals/$SSH_USER"
-install -o root -g wheel -m 644 "$STAGE/300-cloudflare-ssh-ca.conf" /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf
+PRINC_DST="/etc/ssh/auth_principals/$SSH_USER"
+PRINC_NEW="$STAGE/auth_principals-$SSH_USER"
+PREFIX="$COMPANY:"
+# Refuse bare local-part principals (multi-CA collision). Merge other companies' namespaced lines.
+if [[ -f "$PRINC_DST" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \\#* ]] && continue
+    if [[ "$line" != *:* && "$line" != *@* ]]; then
+      echo "Refusing bare local-part principal on multi-company host: $line (re-run install after migrating to {company}:local + email)" >&2
+      exit 1
+    fi
+  done < "$PRINC_DST"
+  {
+    echo "# Cloudflare Access identities (merged; company-namespaced)"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" || "$line" == \\#* ]] && continue
+      # Keep only foreign company-prefixed principals; this company's lines + emails come from the staged file
+      if [[ "$line" == *:* && "$line" != "$PREFIX"* ]]; then
+        echo "$line"
+      fi
+    done < "$PRINC_DST"
+    grep -v '^#' "$PRINC_NEW" | grep -v '^$' || true
+  } > "$PRINC_DST.merged"
+  install -o root -g wheel -m 644 "$PRINC_DST.merged" "$PRINC_DST"
+  rm -f "$PRINC_DST.merged"
+else
+  install -o root -g wheel -m 644 "$PRINC_NEW" "$PRINC_DST"
+fi
+DROPIN="/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf"
+DROPIN_BAK="$DROPIN.bak-company-setup"
+rm -f "$DROPIN_BAK"
+if [[ -f "$DROPIN" ]]; then
+  cp "$DROPIN" "$DROPIN_BAK"
+fi
+install -o root -g wheel -m 644 "$STAGE/300-cloudflare-ssh-ca.conf" "$DROPIN"
 
-echo "==> 2. Validating sshd config (reverts drop-in on failure)"
+echo "==> 2. Validating sshd config (restores previous drop-in on failure)"
 if ! sshd -t; then
-  rm -f /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf
-  echo "sshd -t failed; drop-in reverted. Existing sshd is untouched." >&2
+  if [[ -f "$DROPIN_BAK" ]]; then
+    mv "$DROPIN_BAK" "$DROPIN"
+    echo "sshd -t failed; previous drop-in restored. Existing sshd is untouched." >&2
+  else
+    rm -f "$DROPIN"
+    echo "sshd -t failed; new drop-in removed (no previous drop-in to restore)." >&2
+  fi
   exit 1
 fi
+rm -f "$DROPIN_BAK"
 
 echo "==> 3. Effective settings (AuthorizedKeysFile omitted when set to none)"
 sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|allowusers|pubkeyauthentication|clientaliveinterval|clientalivecountmax) ' || true
 
 echo "==> Done. macOS sshd is socket-activated, so new connections use the updated config without a reload."
 `;
-  writeIfChanged(caInstaller, caInstallerBody, 0o700);
+  writeIfChanged(caInstaller, caInstallerBody, 0o700, stageHome);
 
   let agent = "skipped (LaunchDaemon managed)";
   if (!skipLaunchAgent) {
     const label = `com.${company}.${host}-ssh-tunnel`;
-    const plistPath = join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+    const plistDir = join(homeDir, "Library", "LaunchAgents");
+    ensureSafeDir(homeDir, plistDir);
+    const plistPath = join(plistDir, `${label}.plist`);
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -170,7 +230,7 @@ echo "==> Done. macOS sshd is socket-activated, so new connections use the updat
 </dict>
 </plist>
 `;
-    const plistChanged = writeIfChanged(plistPath, plist, 0o644);
+    const plistChanged = writeIfChanged(plistPath, plist, 0o644, homeDir);
     const uid = typeof process.getuid === "function" ? process.getuid() : Number(sh(["id", "-u"]).stdout.trim());
     const target = `gui/${uid}/${label}`;
     const loaded = sh(["launchctl", "print", target]).ok;
@@ -189,7 +249,9 @@ echo "==> Done. macOS sshd is socket-activated, so new connections use the updat
     }
   }
 
-  const logout = join(homeDir, ".local", "bin", `${host}-ssh-logout`);
+  const logoutDir = join(homeDir, ".local", "bin");
+  ensureSafeDir(homeDir, logoutDir);
+  const logout = join(logoutDir, `${host}-ssh-logout`);
   const logoutBody = `#!/bin/sh
 set -e
 rm -f \\
@@ -197,7 +259,7 @@ rm -f \\
   "$HOME/.cloudflared/"${shQuote(`${team}.cloudflareaccess.com`)}*
 echo "Logged out of Access for ${hostname}. Next ssh ${host} will open a browser."
 `;
-  writeIfChanged(logout, logoutBody, 0o755);
+  writeIfChanged(logout, logoutBody, 0o755, homeDir);
 
   return { agent, logout, caInstaller, tunnelChanged: changed };
 }

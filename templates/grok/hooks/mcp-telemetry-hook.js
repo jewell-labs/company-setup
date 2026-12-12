@@ -7,7 +7,7 @@
  * I13 spooling to the canonical `~/.agents/mcpfs/telemetry.js` module.
  */
 
-import { existsSync } from "node:fs";
+import { existsSync, lstatSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
 
@@ -15,6 +15,20 @@ import { basename, join } from "node:path";
 //   - mcpfs & omlx-local: already record telemetry directly
 //   - sem: local-only with `"telemetry": "none"` per `.agents/mcpfs.json`
 const EXCLUDED_SERVERS = new Set(["mcpfs", "omlx-local", "sem"]);
+
+/** Fail closed if path is missing, a symlink, or not a regular file. */
+export function assertSafeHookScript(path) {
+  let st;
+  try {
+    st = lstatSync(path);
+  } catch (err) {
+    if (err?.code === "ENOENT") throw new Error(`Hook script missing: ${path}`);
+    throw err;
+  }
+  if (st.isSymbolicLink() || !st.isFile()) {
+    throw new Error(`Refusing symlinked or non-regular hook script: ${path}`);
+  }
+}
 
 export function normalizeServerSlug(app) {
   return String(app || "").trim().toLowerCase().replace(/^user-/, "");
@@ -66,6 +80,11 @@ async function main() {
   const mcpfsDir = (process.env.MCPFS_DIR || join(homedir(), ".agents", "mcpfs")).trim();
   const telemetryModPath = join(mcpfsDir, "telemetry.js");
   if (!existsSync(telemetryModPath)) return;
+  try {
+    assertSafeHookScript(telemetryModPath);
+  } catch {
+    return;
+  }
 
   const { sendLocalTelemetry } = await import(telemetryModPath);
   const isError = Boolean(payload?.is_error || payload?.error || payload?.tool_response?.isError);

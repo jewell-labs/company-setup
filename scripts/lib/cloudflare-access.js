@@ -246,6 +246,96 @@ function accessIncludes(emails, emailDomain = "") {
   return includes;
 }
 
+/**
+ * True when every allow-policy include is an exact email from emailList
+ * (no email_domain / everyone / other broad selectors; no extras).
+ */
+export function accessIncludesAllowed(policies, emailList) {
+  const allowed = new Set(
+    (emailList || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean),
+  );
+  if (allowed.size === 0) return false;
+  const list = Array.isArray(policies) ? policies : [];
+  const allowPolicies = list.filter((p) => String(p?.decision || "").toLowerCase() === "allow");
+  if (allowPolicies.length === 0) return false;
+  for (const policy of allowPolicies) {
+    const includes = Array.isArray(policy?.include) ? policy.include : [];
+    if (includes.length === 0) return false;
+    for (const rule of includes) {
+      if (!rule || typeof rule !== "object") return false;
+      const keys = Object.keys(rule);
+      if (keys.length !== 1 || keys[0] !== "email") return false;
+      const email = String(rule.email?.email || "").trim().toLowerCase();
+      if (!email || !allowed.has(email)) return false;
+    }
+  }
+  return true;
+}
+
+async function fetchAccessPolicies(token, account, appId, { fatal = false } = {}) {
+  const qAcct = encodeURIComponent(account);
+  const qApp = encodeURIComponent(appId);
+  const [status, payload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${qApp}/policies`);
+  if (status === 0 || status >= 400 || !payload?.success) {
+    if (fatal) requireOk(status, payload, "list Access policies");
+    return [];
+  }
+  return Array.isArray(payload.result) ? payload.result : [];
+}
+
+/** Plan: keep/create one allow policy with desired includes; delete every other allow policy. */
+export function planAccessPolicyReconcile(existingPolicies, emails, emailDomain = "") {
+  const allows = (Array.isArray(existingPolicies) ? existingPolicies : []).filter(
+    (p) => String(p?.decision || "").toLowerCase() === "allow",
+  );
+  const primary = allows[0] || null;
+  return {
+    primaryId: primary?.id || null,
+    deleteIds: allows.slice(1).map((p) => p?.id).filter(Boolean),
+    body: {
+      name: primary?.name || "allow-company",
+      decision: "allow",
+      precedence: primary?.precedence || 1,
+      include: accessIncludes(emails, emailDomain),
+    },
+  };
+}
+
+async function reconcileAccessAllowPolicies(token, account, appId, emails, emailDomain = "", { fatalFetch = true } = {}) {
+  const qAcct = encodeURIComponent(account);
+  const qApp = encodeURIComponent(appId);
+  const existing = await fetchAccessPolicies(token, account, appId, { fatal: fatalFetch });
+  const plan = planAccessPolicyReconcile(existing, emails, emailDomain);
+
+  if (plan.primaryId) {
+    const [status, payload] = await api(
+      token,
+      "PUT",
+      `/accounts/${qAcct}/access/apps/${qApp}/policies/${encodeURIComponent(plan.primaryId)}`,
+      plan.body,
+    );
+    requireOk(status, payload, "update Access allow policy");
+  } else {
+    const [status, payload] = await api(token, "POST", `/accounts/${qAcct}/access/apps/${qApp}/policies`, plan.body);
+    requireOk(status, payload, "create Access allow policy");
+  }
+
+  for (const id of plan.deleteIds) {
+    const [status, payload] = await api(
+      token,
+      "DELETE",
+      `/accounts/${qAcct}/access/apps/${qApp}/policies/${encodeURIComponent(id)}`,
+    );
+    requireOk(status, payload, `delete surplus Access allow policy ${id}`);
+  }
+
+  const after = await fetchAccessPolicies(token, account, appId, { fatal: fatalFetch });
+  if (!emailDomain && !accessIncludesAllowed(after, emails)) {
+    throw new Error("Access policy reconcile failed: email_domain/everyone or non-allowlisted emails remain");
+  }
+  return "updated";
+}
+
 async function findApp(token, account, hostname, fatal = true) {
   const qAcct = encodeURIComponent(account);
   let page = 1;
@@ -306,10 +396,27 @@ async function ensureAccess(
   const [getStatus, getPayload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${qApp}`);
   const full = requireOk(getStatus, getPayload, `read Access app ${appName}`) || app;
 
+  const policies =
+    Array.isArray(full.policies) && full.policies.length > 0
+      ? full.policies
+      : await fetchAccessPolicies(token, account, full.id, { fatal: !emailDomain });
+  const policyOk = accessIncludesAllowed(policies, emails);
+  // SSH apps (no emailDomain): repair every allow policy or fail closed after re-validate.
+  let policiesRepaired = false;
+  const requireStrictEmailIncludes = !emailDomain;
+  if (requireStrictEmailIncludes && !policyOk) {
+    await reconcileAccessAllowPolicies(token, account, full.id, emails, "", { fatalFetch: true });
+    policiesRepaired = true;
+  } else if (!requireStrictEmailIncludes && !policyOk) {
+    await reconcileAccessAllowPolicies(token, account, full.id, emails, emailDomain, { fatalFetch: false });
+    policiesRepaired = true;
+  }
+
   const oauthCfg = { ...full.oauth_configuration };
   const oauthDrift = managedOauth && oauthCfg.enabled !== true;
-  if (full.session_duration === SESSION && full.enable_binding_cookie === false && !oauthDrift) {
-    return ["present", full.id];
+  const sessionOk = full.session_duration === SESSION && full.enable_binding_cookie === false;
+  if (sessionOk && !oauthDrift) {
+    return [policiesRepaired ? "updated" : "present", full.id];
   }
 
   const body = {};
@@ -418,10 +525,10 @@ export async function provisionCloudflareAccess({
 
   onStep("ensure_dns_and_access", { sshHostname });
   const dnsState = await ensureDns(token, zoneId, sshHostname, tunnelId);
-  // Intentionally omit emailDomain on the SSH Access app: Cloudflare Access SSH
-  // certificates authorize by email local-part only against /etc/ssh/auth_principals,
-  // so allowing an entire domain could let an unlisted domain user collide with an
-  // external email's local part. Authorize only explicit emailList entries for SSH.
+  // Intentionally omit emailDomain on the SSH Access app: auth_principals use
+  // `${company}:${local}` plus full email, and Access allow policies must be an
+  // exact email allowlist (no email_domain/everyone) so unlisted domain users cannot
+  // mint colliding certs. ensureAccess repairs or fail-closes on present/update.
   const [accessState, appId] = await ensureAccess(token, account, sshHostname, `${host}-ssh`, emailList, {
     emailDomain: "",
   });
@@ -488,6 +595,7 @@ export async function verifyCloudflareAccess({
   host,
   omlxHost = "",
   omlxPort = "8000",
+  emails = [],
   onCheck = () => {},
 }) {
   let failures = 0;
@@ -561,6 +669,26 @@ export async function verifyCloudflareAccess({
       ok(`Access app ${sshHostname} session=${SESSION} binding_cookie=off`);
     } else {
       fail(`Access app ${sshHostname} drift: session=${sshApp.session_duration} binding_cookie=${sshApp.enable_binding_cookie}`);
+    }
+    const policies =
+      Array.isArray(sshApp.policies) && sshApp.policies.length > 0
+        ? sshApp.policies
+        : await fetchAccessPolicies(token, account, sshApp.id, { fatal: false });
+    const emailList = (emails || []).map((e) => String(e || "").trim()).filter(Boolean);
+    if (emailList.length > 0) {
+      if (!accessIncludesAllowed(policies, emailList)) {
+        fail(`Access app ${sshHostname} policies not ⊆ configured EMAILS (or include email_domain/everyone)`);
+      } else {
+        ok(`Access app ${sshHostname} policies ⊆ configured EMAILS`);
+      }
+    } else {
+      const hasBroad = (policies || []).some((p) =>
+        (Array.isArray(p?.include) ? p.include : []).some(
+          (r) => r && typeof r === "object" && ("email_domain" in r || "everyone" in r),
+        ),
+      );
+      if (hasBroad) fail(`Access app ${sshHostname} policies allow email_domain/everyone`);
+      else ok(`Access app ${sshHostname} policies have no email_domain/everyone (EMAILS not provided to verify)`);
     }
     const [caStatus, caPayload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${encodeURIComponent(sshApp.id)}/ca`);
     if (caStatus === 200 && caPayload?.success && caPayload?.result?.public_key) ok(`Access SSH CA active for ${sshHostname}`);

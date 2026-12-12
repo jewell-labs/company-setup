@@ -3,7 +3,7 @@
  * and multi-company `access` mode.
  */
 
-import { chmodSync, closeSync, constants as fsConstants, existsSync, fchmodSync, lstatSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import {
@@ -42,6 +42,12 @@ import {
   provisionCloudflareAccess,
 } from "./cloudflare-access.js";
 import { verifyGrokConfig } from "./grok.js";
+import {
+  assertNoSymlinkPath,
+  ensureSafeDir,
+  unlinkRegularFileNoFollow,
+  writeFileAtomicNoFollow,
+} from "./safe-fs.js";
 
 const ZSH_RESERVED_WORDS = new Set([
   "if", "then", "else", "elif", "fi", "for", "while", "until", "do", "done",
@@ -60,26 +66,8 @@ function lstatOrNull(p) {
   }
 }
 
-function assertNoSymlinkPath(dirPath, filePath) {
-  const dirSt = lstatOrNull(dirPath);
-  if (dirSt && (dirSt.isSymbolicLink() || !dirSt.isDirectory())) {
-    die(`Refusing to write inside symlinked/non-directory path: ${dirPath}`);
-  }
-  const fileSt = lstatOrNull(filePath);
-  if (fileSt && (fileSt.isSymbolicLink() || !fileSt.isFile())) {
-    die(`Refusing to overwrite non-regular/symlinked file: ${filePath}`);
-  }
-}
-
-function writeRegularFileNoFollow(filePath, content, mode = 0o644) {
-  const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_TRUNC | (fsConstants.O_NOFOLLOW || 0);
-  const fd = openSync(filePath, flags, mode);
-  try {
-    writeFileSync(fd, content, "utf8");
-    fchmodSync(fd, mode);
-  } finally {
-    closeSync(fd);
-  }
+function writeRegularFileNoFollow(rootDir, filePath, content, mode = 0o644) {
+  writeFileAtomicNoFollow(rootDir, filePath, Buffer.from(content, "utf8"), mode);
 }
 
 function validateShellAliasName(targetHost) {
@@ -116,7 +104,7 @@ ${endMarker}`;
   if (next === orig) {
     say(`${tmuxConf} already up to date (no changes).`);
   } else {
-    writeRegularFileNoFollow(tmuxConf, next, 0o644);
+    writeRegularFileNoFollow(home, tmuxConf, next, 0o644);
     say(`Updated ${tmuxConf}`);
   }
 }
@@ -161,9 +149,9 @@ ${endMarker}`;
   } else {
     if (existsSync(zshrcPath)) {
       const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
-      writeRegularFileNoFollow(`${zshrcPath}.bak-${ts}`, orig, 0o600);
+      writeRegularFileNoFollow(targetHome, `${zshrcPath}.bak-${ts}`, orig, 0o600);
     }
-    writeRegularFileNoFollow(zshrcPath, next, 0o644);
+    writeRegularFileNoFollow(targetHome, zshrcPath, next, 0o644);
     say(`Updated ${zshrcPath} with '${targetHost}' tmux SSH function (default session: ${tmuxSession})`);
   }
 }
@@ -179,7 +167,7 @@ export function removeHostShellAlias(targetHost, targetHome = homedir()) {
   const stripped = orig.replace(new RegExp(`\\n?${esc(startMarker)}[\\s\\S]*?${esc(endMarker)}\\n?`, "g"), "\n").trim();
   const next = stripped ? `${stripped}\n` : "";
   if (next !== orig) {
-    writeRegularFileNoFollow(zshrcPath, next, 0o644);
+    writeRegularFileNoFollow(targetHome, zshrcPath, next, 0o644);
     say(`Removed '${targetHost}' tmux SSH function from ${zshrcPath}`);
   }
 }
@@ -228,9 +216,8 @@ export function configureSshClientPeer(
   if (homeSt && (homeSt.isSymbolicLink() || !homeSt.isDirectory())) {
     die(`Refusing to write inside symlinked/non-directory home: ${targetHome}`);
   }
-  assertNoSymlinkPath(sshDir, cfgPath);
-  mkdirSync(sshDir, { recursive: true });
-  chmodSync(sshDir, 0o700);
+  ensureSafeDir(targetHome, sshDir, 0o700);
+  assertNoSymlinkPath(targetHome, cfgPath);
 
   section(`Updating ~/.ssh/config for ${targetHost} (${fqdn}${lanFallback ? ` + LAN ${lanHost}` : ""})${forwardOmlx ? ` + oMLX LocalForward (${omlxPort})` : ""}`);
 
@@ -333,20 +320,20 @@ ${endMarker}`;
     if (existsSync(cfgPath)) {
       const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
       const bak = join(sshDir, `config.bak-${ts}`);
-      assertNoSymlinkPath(sshDir, bak);
-      writeRegularFileNoFollow(bak, orig, 0o600);
+      assertNoSymlinkPath(targetHome, bak);
+      writeRegularFileNoFollow(targetHome, bak, orig, 0o600);
       say(`Backed up existing ~/.ssh/config to ${bak}`);
     }
     if (commentedAny) say(`Commented out conflicting unmanaged Host/Match stanza for ${targetHost}/${fqdn}`);
-    writeRegularFileNoFollow(cfgPath, newText, 0o600);
+    writeRegularFileNoFollow(targetHome, cfgPath, newText, 0o600);
     say(`Updated ${cfgPath}`);
   }
 
   const binDir = join(targetHome, ".local", "bin");
   const logoutScript = join(binDir, `${targetHost}-ssh-logout`);
-  assertNoSymlinkPath(binDir, logoutScript);
-  mkdirSync(binDir, { recursive: true });
+  ensureSafeDir(targetHome, binDir);
   writeRegularFileNoFollow(
+    targetHome,
     logoutScript,
     `#!/bin/sh\nset -e\nrm -f "$HOME/.cloudflared/${fqdn}"* "$HOME/.cloudflared/${team}.cloudflareaccess.com"*\necho "Logged out of Access for ${fqdn}. Next ssh ${targetHost} will open a browser."\n`,
     0o755
@@ -468,8 +455,8 @@ export async function setupInboundSshPeer(cfg) {
 
   const authKeys = join(localHome, ".ssh", "authorized_keys");
   if (!cfg.keepAuthorizedKeys && existsSync(authKeys) && statSync(authKeys).size > 0) {
-    writeFileSync(authKeys, "", "utf8");
-    chmodSync(authKeys, 0o600);
+    unlinkRegularFileNoFollow(localHome, authKeys);
+    writeRegularFileNoFollow(localHome, authKeys, "", 0o600);
     say(`Cleared static keys from ${authKeys} (short-lived Access certs only).`);
   }
 
@@ -642,18 +629,20 @@ export async function runAccessMode(cfg, cli, deployCloudflareEvals) {
   if (hasKc) checkPass(`Keychain '${kcService}' present`);
   else checkSkip(`Keychain '${kcService}' not found (store via security add-generic-password -s '${kcService}' -a "$(id -un)" -w)`);
 
-  const binDir = join(homedir(), ".local", "bin");
-  mkdirSync(binDir, { recursive: true });
+  const localHome = homedir();
+  const binDir = join(localHome, ".local", "bin");
+  ensureSafeDir(localHome, binDir);
   const logoutScript = join(binDir, `${company}-access-logout`);
   const logoutPatterns = [
     ...(apex ? [`"$HOME/.cloudflared/"*"${apex}"*`] : []),
     `"$HOME/.cloudflared/"*"${team}.cloudflareaccess.com"*`,
   ].join(" ");
-  writeFileSync(
+  writeRegularFileNoFollow(
+    localHome,
     logoutScript,
     `#!/bin/sh\nset -e\nrm -f ${logoutPatterns}\necho "Logged out of Cloudflare Access for ${company}${apex ? ` (${apex})` : ""}. Other companies untouched."\n`,
+    0o755,
   );
-  chmodSync(logoutScript, 0o755);
   checkPass(`Installed company-scoped logout helper: ${logoutScript}`);
 
   for (const appUrl of apps) {
