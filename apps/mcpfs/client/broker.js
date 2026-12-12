@@ -54,23 +54,25 @@ function tryClearStaleLock(lockDir) {
     const lst = lstatSync(lockDir);
     if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
     const ownerPath = join(lockDir, "owner.json");
-    let stale = Date.now() - lst.mtimeMs > STALE_LOCK_MS;
+    let stale = false;
     if (existsSync(ownerPath)) {
       const ownerLst = lstatSync(ownerPath);
       if (!ownerLst.isSymbolicLink() && ownerLst.isFile()) {
         try {
           const owner = JSON.parse(readFileSync(ownerPath, "utf8"));
           const pid = Number(owner?.pid);
-          const startedAt = Number(owner?.started_at);
-          if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+          if (Number.isInteger(pid) && pid > 0) {
+            if (isPidAlive(pid)) return false;
             stale = true;
-          } else if (Number.isFinite(startedAt) && Date.now() - startedAt > STALE_LOCK_MS) {
-            stale = true;
+          } else {
+            stale = Date.now() - ownerLst.mtimeMs > STALE_LOCK_MS;
           }
         } catch {
           stale = Date.now() - ownerLst.mtimeMs > STALE_LOCK_MS;
         }
       }
+    } else {
+      stale = Date.now() - lst.mtimeMs > STALE_LOCK_MS;
     }
     if (!stale) return false;
     rmSync(lockDir, { recursive: true, force: true });
@@ -441,6 +443,9 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
   }
 
   const cleanup = () => {
+    if (telemetryQueue.length > 0) {
+      appendPendingTelemetry(dir, telemetryQueue.splice(0));
+    }
     try { server.stop(true); } catch {}
     try { if (isSocketPath(socketPath)) unlinkSync(socketPath); } catch {}
     process.exit(0);

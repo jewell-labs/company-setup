@@ -203,13 +203,13 @@ export function parseArtifactsPushEvent(
   const eventRef = String(body.payload?.ref || "").trim();
   const after = String(body.payload?.after || "").trim();
 
-  const typeOk = !eventType || eventType === "cf.artifacts.repo.pushed";
-  const nsOk = !eventNamespace || eventNamespace === pinnedNamespace;
+  const typeOk = eventType === "cf.artifacts.repo.pushed";
+  const nsOk = eventNamespace === pinnedNamespace;
   const matched = typeOk && nsOk && eventRepo === pinnedRepo && eventRef === pinnedRef;
 
   return {
     matched,
-    eventType: eventType || "cf.artifacts.repo.pushed",
+    eventType,
     namespace: eventNamespace,
     repo: eventRepo,
     ref: eventRef,

@@ -341,7 +341,9 @@ export async function deployCloudflareMcpfs(cfg = {}, hooks = {}) {
       const existingSub = list.find(
         (s) =>
           s?.source?.type === "artifacts.repo" &&
-          (s?.destination?.queue_name === queueName || s?.name === "mcpfs-catalog-pushed"),
+          (s?.source?.namespace === namespace || s?.source?.source_namespace === namespace) &&
+          (s?.source?.repo_name === repoName || s?.source?.repoName === repoName) &&
+          s?.destination?.queue_name === queueName,
       );
       if (existingSub) {
         pass(`Artifacts event subscription verified (${existingSub.name || existingSub.id} -> ${queueName})`);

@@ -346,10 +346,7 @@ export default {
           continue;
         }
 
-        const snapshot =
-          ev.payload?.snapshot && typeof ev.payload.snapshot === "object"
-            ? ev.payload.snapshot
-            : await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, ev.payload?.after || "main");
+        const snapshot = await loadSnapshotFromBinding(env.ARTIFACTS, pinnedRepo, parsed.after || "main");
         if (snapshot) {
           const res = await reconcileArtifactsCatalog({
             stub,

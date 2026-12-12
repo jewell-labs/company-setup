@@ -323,5 +323,17 @@ describe("Phase 4 & 5 E2E: pilot evals-bench app, Artifacts catalog sync & Live 
       payload: { ref: "refs/heads/dev" },
     });
     expect(wrongRef.matched).toBe(false);
+
+    const missingType = parseArtifactsPushEvent({
+      source: { namespace: "mcpfs", repoName: "mcpfs-catalog" },
+      payload: { ref: "refs/heads/main" },
+    });
+    expect(missingType.matched).toBe(false);
+
+    const missingNs = parseArtifactsPushEvent({
+      type: "cf.artifacts.repo.pushed",
+      payload: { repo: "mcpfs-catalog", ref: "refs/heads/main" },
+    });
+    expect(missingNs.matched).toBe(false);
   });
 });
