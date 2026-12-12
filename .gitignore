@@ -47,3 +47,7 @@ tunnel.log
 .wrangler/
 **/wrangler.deploy.jsonc
 node_modules/
+
+# Agent worktrees & SDD scratch
+.worktrees/
+.superpowers/
