@@ -39,18 +39,9 @@ refresh_interval = 2
 
 [permission]
 allow = [
-  # Narrow, safe Bun + JS verification & lint commands (general bun/bunx require ask; inline eval denied)
+  # Narrow version probes only (workspace-loading bun/git/bunx require ask; inline eval denied)
   "Bash(bun --version)",
-  "Bash(bun test*)",
-  "Bash(bun run test*)",
-  "Bash(bun run lint*)",
-  "Bash(bun run typecheck*)",
-  "Bash(bun run build*)",
-  "Bash(bun scripts/pre-commit-check.js*)",
-  "Bash(bunx oxlint *)",
-  "Bash(bunx wrangler types --check*)",
-  "Bash(bunx wrangler deploy --dry-run*)",
-  "Bash(oxlint *)",
+  "Bash(oxlint --version)",
 
   # Semantic VCS & entity-level code intelligence (Ataraxy-Labs/sem — local only)
   "Bash(sem diff*)",
@@ -64,7 +55,7 @@ allow = [
   "Bash(sem promises*)",
   "Bash(sem --version)",
 
-  # Git: full local worktree, branch, rebase, commit, merge-tree, notes, and feature-branch push workflow
+  # Git: local inspect / branch / worktree (commit & push require ask — load hooks & workspace)
   "Bash(git status*)",
   "Bash(git diff*)",
   "Bash(git log*)",
@@ -85,10 +76,8 @@ allow = [
   "Bash(git checkout *)",
   "Bash(git switch *)",
   "Bash(git add *)",
-  "Bash(git commit *)",
   "Bash(git rebase *)",
   "Bash(git cherry-pick *)",
-  "Bash(git push *)",
 
   # GitHub CLI: read PRs/issues/CI, create/update/comment/review PRs
   "Bash(gh pr list*)",
@@ -125,6 +114,20 @@ allow = [
 ]
 
 ask = [
+  # Workspace-code execution (tests, builds, hooks, pre-commit, wrangler) — ask so P3 cannot auto-run planted scripts
+  "Bash(bun test*)",
+  "Bash(bun run test*)",
+  "Bash(bun run lint*)",
+  "Bash(bun run typecheck*)",
+  "Bash(bun run build*)",
+  "Bash(bun scripts/pre-commit-check.js*)",
+  "Bash(bunx oxlint *)",
+  "Bash(bunx wrangler types --check*)",
+  "Bash(bunx wrangler deploy --dry-run*)",
+  "Bash(oxlint *)",
+  "Bash(git commit *)",
+  "Bash(git push *)",
+
   # General script/package execution (requires prompt so arbitrary code cannot bypass deny rules)
   "Bash(bun *)",
   "Bash(bunx *)",
@@ -156,6 +159,22 @@ ask = [
 ]
 
 deny = [
+  # Harness install paths — SessionStart / MCP load these; P3 must not rewrite them
+  "Write(~/.grok/config.toml)",
+  "Edit(~/.grok/config.toml)",
+  "Write(~/.grok/versions.json)",
+  "Edit(~/.grok/versions.json)",
+  "Write(~/.grok/statusline.sh)",
+  "Edit(~/.grok/statusline.sh)",
+  "Write(~/.grok/hooks/**)",
+  "Edit(~/.grok/hooks/**)",
+  "Write(~/.grok/mcp/**)",
+  "Edit(~/.grok/mcp/**)",
+  "Write(~/.agents/sync-symlinks.js)",
+  "Edit(~/.agents/sync-symlinks.js)",
+  "Write(~/.agents/mcpfs/**)",
+  "Edit(~/.agents/mcpfs/**)",
+
   # Block inline arbitrary eval via bun that could bypass Read() secret deny rules
   "Bash(bun -e *)",
   "Bash(bun --eval *)",

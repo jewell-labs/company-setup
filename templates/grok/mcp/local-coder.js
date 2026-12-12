@@ -2,7 +2,7 @@
  * Local Grok CLI subagent delegation (`run_local_coder`) backed by free Apple Silicon oMLX models.
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { resolveSafeLocalDir } from "./workspace-guard.js";
@@ -44,9 +44,58 @@ export function resolveGrokBin() {
   throw new Error("grok CLI binary not found on PATH or in ~/.local/bin/grok");
 }
 
+/** Union permission.deny arrays so a child overlay cannot drop parent denies. */
+export function mergeGrokConfigOverlay(parentConfig, childOverlay) {
+  const parentDenies = Array.isArray(parentConfig?.permission?.deny)
+    ? parentConfig.permission.deny.map(String)
+    : [];
+  const childDenies = Array.isArray(childOverlay?.permission?.deny)
+    ? childOverlay.permission.deny.map(String)
+    : [];
+  const deny = [...new Set([...parentDenies, ...childDenies])];
+  return {
+    ...childOverlay,
+    permission: {
+      ...(childOverlay?.permission && typeof childOverlay.permission === "object"
+        ? childOverlay.permission
+        : {}),
+      deny,
+    },
+  };
+}
+
+function extractTomlDenyList(tomlText) {
+  const m = String(tomlText || "").match(/(^|\n)deny\s*=\s*\[([\s\S]*?)\n\]/m);
+  if (!m) return [];
+  const out = [];
+  for (const line of m[2].split("\n")) {
+    const q = line.match(/^\s*"((?:\\.|[^"\\])*)"/);
+    if (q) out.push(q[1].replace(/\\"/g, '"'));
+  }
+  return out;
+}
+
+function loadParentPermissionDenies() {
+  const grokHome = process.env.GROK_HOME || join(homedir(), ".grok");
+  const cfgPath = join(grokHome, "config.toml");
+  if (!existsSync(cfgPath)) return [];
+  try {
+    return extractTomlDenyList(readFileSync(cfgPath, "utf8"));
+  } catch {
+    return [];
+  }
+}
+
 function buildSafeChildEnv(timeoutSecs) {
+  const childOverlay = {
+    models: { inference_idle_timeout_secs: Math.max(120, timeoutSecs) },
+  };
+  const merged = mergeGrokConfigOverlay(
+    { permission: { deny: loadParentPermissionDenies() } },
+    childOverlay,
+  );
   const env = {
-    GROK_CONFIG: JSON.stringify({ models: { inference_idle_timeout_secs: Math.max(120, timeoutSecs) } }),
+    GROK_CONFIG: JSON.stringify(merged),
   };
   for (const key of CHILD_ENV_ALLOWLIST) {
     if (process.env[key] !== undefined) env[key] = process.env[key];
