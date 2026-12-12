@@ -268,7 +268,10 @@ export function scanPathsForInlineSecrets(rootDir, relPaths) {
       } catch {
         continue;
       }
-      if (text.includes("\0")) continue;
+      if (text.includes("\0")) {
+        findings.push(`${file}: NUL/binary content (fail closed)`);
+        continue;
+      }
       for (const pat of INLINE_SECRET_PATTERNS) {
         if (pat.regex.test(text)) {
           findings.push(`${file}: matched forbidden inline secret pattern (${pat.id})`);
@@ -637,7 +640,7 @@ export function inspectFactory(rootDir = DEFAULT_ROOT) {
   };
 }
 
-function runSingleCheck(check, targetDir, getTargetFiles, rootDir = DEFAULT_ROOT) {
+export function runSingleCheck(check, targetDir, getTargetFiles, rootDir = DEFAULT_ROOT) {
   const weight = typeof check.weight === "number" && Number.isFinite(check.weight) && check.weight > 0 ? check.weight : 1;
 
   if (check.kind === "path-exists") {
@@ -692,7 +695,10 @@ function runSingleCheck(check, targetDir, getTargetFiles, rootDir = DEFAULT_ROOT
       } catch {
         continue;
       }
-      if (text.includes("\0")) continue;
+      if (text.includes("\0")) {
+        hits.push(rel);
+        continue;
+      }
       if (regex.test(text)) hits.push(rel);
     }
     return {
@@ -705,18 +711,12 @@ function runSingleCheck(check, targetDir, getTargetFiles, rootDir = DEFAULT_ROOT
   }
 
   if (check.kind === "command") {
-    if (!Array.isArray(check.command) || check.command.length === 0) {
-      return { id: check.id, kind: check.kind, weight, pass: false, detail: "invalid empty command" };
-    }
-    const r = Bun.spawnSync(check.command, { cwd: targetDir, stdout: "pipe", stderr: "pipe", timeout: 120_000 });
-    const pass = r.exitCode === 0;
-    const stderr = new TextDecoder().decode(r.stderr || new Uint8Array()).trim();
     return {
       id: check.id,
       kind: check.kind,
       weight,
-      pass,
-      detail: pass ? `exit 0 (${check.command.join(" ")})` : `exit ${r.exitCode}: ${stderr.slice(0, 180)}`,
+      pass: false,
+      detail: "unsupported check kind 'command' (fail closed; use path-exists/forbidden-pattern/pre-commit-hygiene)",
     };
   }
 

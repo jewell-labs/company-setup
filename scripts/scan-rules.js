@@ -164,7 +164,11 @@ async function main() {
       emit("error", { tool: "scan-rules", file: rel, error: `Failed to read file (fail-closed): ${err?.message || err}` });
       continue;
     }
-    if (content.includes("\u0000")) continue; // skip binary content
+    if (content.includes("\u0000")) {
+      readErrors += 1;
+      emit("error", { tool: "scan-rules", file: rel, error: "NUL/binary content (fail closed)" });
+      continue;
+    }
     const truncated = content.length > opts.maxBytes;
     const sample = truncated ? content.slice(0, opts.maxBytes) + "\n... [truncated]" : content;
 

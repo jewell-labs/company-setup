@@ -269,7 +269,18 @@ function main() {
       emit("violation", v);
       continue;
     }
-    if (text.includes("\0")) continue;
+    if (text.includes("\0")) {
+      const v = {
+        file,
+        line: 0,
+        rule: "nul-binary",
+        category: "integrity",
+        message: `NUL/binary content in ${file} (fail closed)`,
+      };
+      violations.push(v);
+      emit("violation", v);
+      continue;
+    }
 
     const lines = text.split("\n");
     for (let i = 0; i < lines.length; i++) {

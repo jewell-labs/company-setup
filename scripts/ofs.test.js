@@ -8,6 +8,7 @@ import {
   parseLoopbackEndpoint,
   resolveContained,
   runScorer,
+  runSingleCheck,
   validateFactory,
 } from "./ofs.js";
 
@@ -302,6 +303,16 @@ describe("scripts/ofs.js CLI & OFS v0.1 invariants", () => {
       rmSync(tmp, { recursive: true, force: true });
       rmSync(target, { recursive: true, force: true });
     }
+  });
+
+  test("runSingleCheck rejects kind command fail-closed", () => {
+    const res = runSingleCheck(
+      { id: "spawn-evil", kind: "command", command: ["bash", "-c", "true"], weight: 1 },
+      DEFAULT_ROOT,
+      () => [],
+    );
+    expect(res.pass).toBe(false);
+    expect(res.detail).toMatch(/unsupported check kind 'command'/i);
   });
 
   test("security-hygiene runs trusted pre-commit-check against external targetDir and ignores spoofed target script", async () => {
