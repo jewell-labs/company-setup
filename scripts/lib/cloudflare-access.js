@@ -246,6 +246,69 @@ function accessIncludes(emails, emailDomain = "") {
   return includes;
 }
 
+/**
+ * True when every allow-policy include is an exact email from emailList
+ * (no email_domain / everyone / other broad selectors; no extras).
+ */
+export function accessIncludesAllowed(policies, emailList) {
+  const allowed = new Set(
+    (emailList || []).map((e) => String(e || "").trim().toLowerCase()).filter(Boolean),
+  );
+  if (allowed.size === 0) return false;
+  const list = Array.isArray(policies) ? policies : [];
+  const allowPolicies = list.filter((p) => String(p?.decision || "").toLowerCase() === "allow");
+  if (allowPolicies.length === 0) return false;
+  for (const policy of allowPolicies) {
+    const includes = Array.isArray(policy?.include) ? policy.include : [];
+    if (includes.length === 0) return false;
+    for (const rule of includes) {
+      if (!rule || typeof rule !== "object") return false;
+      const keys = Object.keys(rule);
+      if (keys.length !== 1 || keys[0] !== "email") return false;
+      const email = String(rule.email?.email || "").trim().toLowerCase();
+      if (!email || !allowed.has(email)) return false;
+    }
+  }
+  return true;
+}
+
+async function fetchAccessPolicies(token, account, appId) {
+  const qAcct = encodeURIComponent(account);
+  const qApp = encodeURIComponent(appId);
+  const [status, payload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${qApp}/policies`);
+  if (status === 0 || status >= 400 || !payload?.success) {
+    // Some API shapes embed policies on the app; treat fetch failure as empty.
+    return [];
+  }
+  return Array.isArray(payload.result) ? payload.result : [];
+}
+
+async function putAccessAllowPolicy(token, account, appId, emails, emailDomain = "") {
+  const qAcct = encodeURIComponent(account);
+  const qApp = encodeURIComponent(appId);
+  const existing = await fetchAccessPolicies(token, account, appId);
+  const allowPolicy = existing.find((p) => String(p?.decision || "").toLowerCase() === "allow");
+  const body = {
+    name: allowPolicy?.name || "allow-company",
+    decision: "allow",
+    precedence: allowPolicy?.precedence || 1,
+    include: accessIncludes(emails, emailDomain),
+  };
+  if (allowPolicy?.id) {
+    const [status, payload] = await api(
+      token,
+      "PUT",
+      `/accounts/${qAcct}/access/apps/${qApp}/policies/${encodeURIComponent(allowPolicy.id)}`,
+      body,
+    );
+    requireOk(status, payload, "update Access policy");
+    return "updated";
+  }
+  const [status, payload] = await api(token, "POST", `/accounts/${qAcct}/access/apps/${qApp}/policies`, body);
+  requireOk(status, payload, "create Access policy");
+  return "created";
+}
+
 async function findApp(token, account, hostname, fatal = true) {
   const qAcct = encodeURIComponent(account);
   let page = 1;
@@ -306,10 +369,24 @@ async function ensureAccess(
   const [getStatus, getPayload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${qApp}`);
   const full = requireOk(getStatus, getPayload, `read Access app ${appName}`) || app;
 
+  const policies =
+    Array.isArray(full.policies) && full.policies.length > 0
+      ? full.policies
+      : await fetchAccessPolicies(token, account, full.id);
+  const policyOk = accessIncludesAllowed(policies, emails);
+  // SSH apps must never keep email_domain / everyone; repair or fail closed.
+  const requireStrictEmailIncludes = !emailDomain;
+  if (requireStrictEmailIncludes && !policyOk) {
+    await putAccessAllowPolicy(token, account, full.id, emails, "");
+  } else if (!requireStrictEmailIncludes && !policyOk) {
+    await putAccessAllowPolicy(token, account, full.id, emails, emailDomain);
+  }
+
   const oauthCfg = { ...full.oauth_configuration };
   const oauthDrift = managedOauth && oauthCfg.enabled !== true;
-  if (full.session_duration === SESSION && full.enable_binding_cookie === false && !oauthDrift) {
-    return ["present", full.id];
+  const sessionOk = full.session_duration === SESSION && full.enable_binding_cookie === false;
+  if (sessionOk && !oauthDrift) {
+    return [policyOk ? "present" : "updated", full.id];
   }
 
   const body = {};
@@ -561,6 +638,28 @@ export async function verifyCloudflareAccess({
       ok(`Access app ${sshHostname} session=${SESSION} binding_cookie=off`);
     } else {
       fail(`Access app ${sshHostname} drift: session=${sshApp.session_duration} binding_cookie=${sshApp.enable_binding_cookie}`);
+    }
+    const policies =
+      Array.isArray(sshApp.policies) && sshApp.policies.length > 0
+        ? sshApp.policies
+        : await fetchAccessPolicies(token, account, sshApp.id);
+    // Verify without a live email list: reject email_domain / everyone on SSH apps.
+    const sshPolicySafe = accessIncludesAllowed(
+      policies,
+      (policies || [])
+        .flatMap((p) => (Array.isArray(p?.include) ? p.include : []))
+        .map((r) => r?.email?.email)
+        .filter(Boolean),
+    );
+    const hasBroad = (policies || []).some((p) =>
+      (Array.isArray(p?.include) ? p.include : []).some(
+        (r) => r && typeof r === "object" && ("email_domain" in r || "everyone" in r),
+      ),
+    );
+    if (hasBroad || !sshPolicySafe) {
+      fail(`Access app ${sshHostname} policies allow email_domain/everyone or non-email includes`);
+    } else {
+      ok(`Access app ${sshHostname} policies are email-allowlist only`);
     }
     const [caStatus, caPayload] = await api(token, "GET", `/accounts/${qAcct}/access/apps/${encodeURIComponent(sshApp.id)}/ca`);
     if (caStatus === 200 && caPayload?.success && caPayload?.result?.public_key) ok(`Access SSH CA active for ${sshHostname}`);

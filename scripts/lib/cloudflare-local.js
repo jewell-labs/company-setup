@@ -32,11 +32,29 @@ export function normalizeKeepaliveInt(label, raw, fallback) {
   return val;
 }
 
-function emailPrincipals(emails) {
+/**
+ * Build SSH auth_principals lines for Cloudflare Access short-lived certs.
+ * Emits `${companySlug}:${localPart}` (multi-company namespace) plus the full
+ * email (matches Access cert identity). Never emits bare local-part alone —
+ * that collides across companies when multiple CAs are trusted on one host.
+ */
+export function emailPrincipals(emails, { companySlug = "" } = {}) {
+  const slug = String(companySlug || "").trim().toLowerCase();
+  if (!slug) {
+    throw new Error("companySlug is required for auth_principals namespacing");
+  }
+  if (!/^[a-z0-9][a-z0-9._-]{0,63}$/.test(slug)) {
+    throw new Error(`invalid companySlug for auth_principals: ${companySlug}`);
+  }
   const seen = [];
   for (const email of emails) {
-    const local = email.split("@", 1)[0].trim();
-    if (local && !seen.includes(local)) seen.push(local);
+    const e = String(email || "").trim().toLowerCase();
+    if (!e.includes("@")) throw new Error(`EMAILS entry is not an email: ${email}`);
+    const local = e.split("@", 1)[0].trim();
+    if (!local) continue;
+    const prefixed = `${slug}:${local}`;
+    if (!seen.includes(prefixed)) seen.push(prefixed);
+    if (!seen.includes(e)) seen.push(e);
   }
   return seen;
 }
@@ -82,7 +100,8 @@ export function installLocal({
   writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644);
   const principalsBody =
     `# Cloudflare Access identities allowed to log in as ${sshUser} via short-lived SSH certs.\n` +
-    emailPrincipals(emails).join("\n") +
+    `# Principals are namespaced as ${company}:<email-local-part> for multi-company CA isolation.\n` +
+    emailPrincipals(emails, { companySlug: company }).join("\n") +
     "\n";
   writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644);
 
@@ -137,14 +156,26 @@ if ! grep -Fqx "$CA_LINE" /etc/ssh/cloudflare-access-ca.pub; then
   printf '%s\\n' "$CA_LINE" >> /etc/ssh/cloudflare-access-ca.pub
 fi
 install -o root -g wheel -m 644 "$STAGE/auth_principals-$SSH_USER" "/etc/ssh/auth_principals/$SSH_USER"
-install -o root -g wheel -m 644 "$STAGE/300-cloudflare-ssh-ca.conf" /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf
+DROPIN="/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf"
+DROPIN_BAK="$DROPIN.bak-company-setup"
+rm -f "$DROPIN_BAK"
+if [[ -f "$DROPIN" ]]; then
+  cp "$DROPIN" "$DROPIN_BAK"
+fi
+install -o root -g wheel -m 644 "$STAGE/300-cloudflare-ssh-ca.conf" "$DROPIN"
 
-echo "==> 2. Validating sshd config (reverts drop-in on failure)"
+echo "==> 2. Validating sshd config (restores previous drop-in on failure)"
 if ! sshd -t; then
-  rm -f /etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf
-  echo "sshd -t failed; drop-in reverted. Existing sshd is untouched." >&2
+  if [[ -f "$DROPIN_BAK" ]]; then
+    mv "$DROPIN_BAK" "$DROPIN"
+    echo "sshd -t failed; previous drop-in restored. Existing sshd is untouched." >&2
+  else
+    rm -f "$DROPIN"
+    echo "sshd -t failed; new drop-in removed (no previous drop-in to restore)." >&2
+  fi
   exit 1
 fi
+rm -f "$DROPIN_BAK"
 
 echo "==> 3. Effective settings (AuthorizedKeysFile omitted when set to none)"
 sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysfile|passwordauthentication|allowusers|pubkeyauthentication|clientaliveinterval|clientalivecountmax) ' || true
