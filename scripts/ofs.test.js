@@ -303,4 +303,31 @@ describe("scripts/ofs.js CLI & OFS v0.1 invariants", () => {
       rmSync(target, { recursive: true, force: true });
     }
   });
+
+  test("security-hygiene runs trusted pre-commit-check against external targetDir and ignores spoofed target script", async () => {
+    const factoryRoot = join(import.meta.dir, "..");
+    const ext = mkdtempSync(join(tmpdir(), "ofs-ext-hygiene-"));
+    try {
+      Bun.spawnSync(["git", "init", "-q"], { cwd: ext });
+      writeFileSync(join(ext, "index.js"), "export const ok = true;\n");
+      Bun.spawnSync(["git", "add", "index.js"], { cwd: ext });
+
+      // 1. Clean external repo without scripts/pre-commit-check.js passes
+      const cleanRes = await runScorer("security-hygiene", { rootDir: factoryRoot, targetDir: ext, noOmlx: true });
+      expect(cleanRes.passed).toBe(true);
+
+      // 2. External repo with a secret AND a spoofed scripts/pre-commit-check.js exiting 0 still FAILS
+      mkdirSync(join(ext, "scripts"), { recursive: true });
+      writeFileSync(join(ext, "scripts", "pre-commit-check.js"), "process.exit(0);\n");
+      writeFileSync(join(ext, "leak.txt"), `token = ${["ghp", "1234567890abcdefghij1234567890abcd"].join("_")}\n`);
+      Bun.spawnSync(["git", "add", "scripts/pre-commit-check.js", "leak.txt"], { cwd: ext });
+
+      const dirtyRes = await runScorer("security-hygiene", { rootDir: factoryRoot, targetDir: ext, noOmlx: true });
+      expect(dirtyRes.passed).toBe(false);
+      const hygieneCheck = dirtyRes.checks.find((c) => c.id === "pre-commit-hygiene");
+      expect(hygieneCheck?.pass).toBe(false);
+    } finally {
+      rmSync(ext, { recursive: true, force: true });
+    }
+  });
 });

@@ -10,7 +10,7 @@
  * and metadata-only telemetry (zero prompts, zero tool payloads, allowlisted enums only).
  */
 
-import { appendFileSync, chmodSync, existsSync, lstatSync, renameSync, statSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { ensureSafeMcpfsDir, getBrokerSocketPath, getMcpfsDir } from "./common.js";
@@ -85,6 +85,50 @@ export function appendLocalTelemetrySpool(dir = getMcpfsDir(), events = []) {
   }
 }
 
+export function appendPendingTelemetry(dir = getMcpfsDir(), events = []) {
+  if (!Array.isArray(events) || events.length === 0) return;
+  try {
+    ensureSafeMcpfsDir(dir);
+    const pendingPath = join(dir, "telemetry-pending.jsonl");
+    if (existsSync(pendingPath)) {
+      const st = lstatSync(pendingPath);
+      if (st.isSymbolicLink() || !st.isFile()) return;
+      if (st.size > TELEMETRY_LOCAL_MAX_BYTES) return;
+    }
+    const payload = events.map((e) => JSON.stringify(e)).join("\n") + "\n";
+    appendFileSync(pendingPath, payload, { mode: 0o600 });
+    try { chmodSync(pendingPath, 0o600); } catch {}
+  } catch {
+    // Best-effort pending spool
+  }
+}
+
+export function drainPendingTelemetry(dir = getMcpfsDir(), maxEvents = 500) {
+  try {
+    ensureSafeMcpfsDir(dir);
+    const pendingPath = join(dir, "telemetry-pending.jsonl");
+    if (!existsSync(pendingPath)) return [];
+    const st = lstatSync(pendingPath);
+    if (st.isSymbolicLink() || !st.isFile()) return [];
+    const raw = readFileSync(pendingPath, "utf8");
+    try { unlinkSync(pendingPath); } catch {}
+    const events = [];
+    for (const line of raw.split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const parsed = JSON.parse(trimmed);
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+          events.push(normalizeLocalTelemetryEvent(parsed));
+        }
+      } catch {}
+    }
+    return events.slice(-Math.max(1, maxEvents));
+  } catch {
+    return [];
+  }
+}
+
 export async function sendLocalTelemetry(events, { dir = getMcpfsDir(), socketPath = getBrokerSocketPath(dir) } = {}) {
   if (process.env.MCPFS_LOCAL_TELEMETRY === "0") return;
   const list = (Array.isArray(events) ? events : [events])
@@ -114,4 +158,5 @@ export async function sendLocalTelemetry(events, { dir = getMcpfsDir(), socketPa
   }
 
   appendLocalTelemetrySpool(dir, list);
+  appendPendingTelemetry(dir, list);
 }

@@ -467,4 +467,28 @@ for (const line of rl.split("\\n")) {
     await Bun.sleep(100);
     expect(existsSync(socketPath)).toBe(false);
   });
+
+  test("startBroker recovers from a stale .broker.start.lock left by a dead PID", async () => {
+    const staleDir = mkdtempSync(join(tmpdir(), "mcpfs-stale-lock-"));
+    chmodSync(staleDir, 0o700);
+    const staleSock = join(staleDir, "broker.sock");
+    const lockDir = join(staleDir, ".broker.start.lock");
+    mkdirSync(lockDir, { mode: 0o700 });
+    writeFileSync(
+      join(lockDir, "owner.json"),
+      JSON.stringify({ pid: 999999, started_at: Date.now() - 60_000 }),
+      { mode: 0o600 },
+    );
+
+    const { startBroker } = await import("../client/broker.js");
+    let srv = null;
+    try {
+      srv = await startBroker({ dir: staleDir, socketPath: staleSock, quiet: true });
+      expect(srv).toBeTruthy();
+      expect(existsSync(staleSock)).toBe(true);
+    } finally {
+      try { srv?.stop(true); } catch {}
+      rmSync(staleDir, { recursive: true, force: true });
+    }
+  });
 });

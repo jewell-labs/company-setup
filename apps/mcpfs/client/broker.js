@@ -10,7 +10,7 @@
  *   - `POST /token/refresh` forces a single-flight refresh (used by `headers-helper.js` / `stdio-shim.js` on HTTP 401).
  */
 
-import { chmodSync, existsSync, lstatSync, mkdirSync, rmSync, unlinkSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -23,13 +23,62 @@ import {
   validateGatewayUrl,
   writeOAuthStateAtomic,
 } from "./common.js";
-import { appendLocalTelemetrySpool, normalizeLocalTelemetryEvent } from "./telemetry.js";
+import {
+  appendLocalTelemetrySpool,
+  appendPendingTelemetry,
+  drainPendingTelemetry,
+  normalizeLocalTelemetryEvent,
+} from "./telemetry.js";
 
 const EXPIRY_SKEW_MS = 60_000;
+const STALE_LOCK_MS = 10_000;
 const TELEMETRY_MAX_QUEUE = 500;
 const TELEMETRY_FLUSH_SIZE = 50;
 const TELEMETRY_FLUSH_MS = 3000;
+const TELEMETRY_RETRY_BACKOFF_MS = 10_000;
 const TELEMETRY_MAX_BODY_BYTES = 128 * 1024;
+
+function isPidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function tryClearStaleLock(lockDir) {
+  try {
+    if (!existsSync(lockDir)) return false;
+    const lst = lstatSync(lockDir);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) return false;
+    const ownerPath = join(lockDir, "owner.json");
+    let stale = Date.now() - lst.mtimeMs > STALE_LOCK_MS;
+    if (existsSync(ownerPath)) {
+      const ownerLst = lstatSync(ownerPath);
+      if (!ownerLst.isSymbolicLink() && ownerLst.isFile()) {
+        try {
+          const owner = JSON.parse(readFileSync(ownerPath, "utf8"));
+          const pid = Number(owner?.pid);
+          const startedAt = Number(owner?.started_at);
+          if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) {
+            stale = true;
+          } else if (Number.isFinite(startedAt) && Date.now() - startedAt > STALE_LOCK_MS) {
+            stale = true;
+          }
+        } catch {
+          stale = Date.now() - ownerLst.mtimeMs > STALE_LOCK_MS;
+        }
+      }
+    }
+    if (!stale) return false;
+    rmSync(lockDir, { recursive: true, force: true });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 export function spawnBrokerDetached(dir = getMcpfsDir(), socketPath = getBrokerSocketPath(dir)) {
   const brokerScript = Bun.fileURLToPath(import.meta.url);
@@ -77,6 +126,13 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
   for (let i = 0; i < 30; i++) {
     try {
       mkdirSync(lockDir, { mode: 0o700 });
+      try {
+        writeFileSync(
+          join(lockDir, "owner.json"),
+          JSON.stringify({ pid: process.pid, started_at: Date.now() }),
+          { mode: 0o600 },
+        );
+      } catch {}
       gotLock = true;
       break;
     } catch {
@@ -84,6 +140,9 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
       if (healthy?.ok) {
         if (!quiet) emitEvent("done", { status: "already_running", pid: healthy.pid, socketPath });
         return null;
+      }
+      if (tryClearStaleLock(lockDir)) {
+        continue;
       }
       await Bun.sleep(50);
     }
@@ -114,28 +173,68 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
     let telemetryTimer = null;
     let telemetryFlushing = false;
 
+    function scheduleTelemetryFlush(delayMs = TELEMETRY_FLUSH_MS) {
+      if (telemetryTimer || telemetryQueue.length === 0 || process.env.MCPFS_LOCAL_TELEMETRY === "0") return;
+      telemetryTimer = setTimeout(() => {
+        telemetryTimer = null;
+        flushTelemetry();
+      }, delayMs);
+      if (typeof telemetryTimer?.unref === "function") telemetryTimer.unref();
+    }
+
+    function requeueTelemetryBatch(batch) {
+      if (!Array.isArray(batch) || batch.length === 0) return;
+      const room = Math.max(0, TELEMETRY_MAX_QUEUE - telemetryQueue.length);
+      if (room > 0) {
+        telemetryQueue.unshift(...batch.slice(-room));
+      }
+    }
+
+    async function postTelemetryBatch(gatewayOrigin, accessToken, batch) {
+      return await fetch(`${gatewayOrigin}/api/telemetry/batch`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${accessToken}`,
+          "X-Request-Id": crypto.randomUUID(),
+        },
+        body: JSON.stringify({ events: batch }),
+        redirect: "manual",
+        signal: AbortSignal.timeout(2000),
+      });
+    }
+
     async function flushTelemetry() {
       if (telemetryFlushing || telemetryQueue.length === 0 || process.env.MCPFS_LOCAL_TELEMETRY === "0") return;
       telemetryFlushing = true;
       const batch = telemetryQueue.splice(0, TELEMETRY_FLUSH_SIZE);
+      let delivered = false;
       try {
-        const state = await getValidAccessState(false);
-        const gatewayOrigin = validateGatewayUrl(state.gateway, true);
-        await fetch(`${gatewayOrigin}/api/telemetry/batch`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Authorization: `Bearer ${state.access_token}`,
-            "X-Request-Id": crypto.randomUUID(),
-          },
-          body: JSON.stringify({ events: batch }),
-          redirect: "manual",
-          signal: AbortSignal.timeout(2000),
-        });
+        let state = await getValidAccessState(false);
+        let gatewayOrigin = validateGatewayUrl(state.gateway, true);
+        let resp = await postTelemetryBatch(gatewayOrigin, state.access_token, batch);
+        if (resp.status === 401) {
+          state = await getValidAccessState(true);
+          gatewayOrigin = validateGatewayUrl(state.gateway, true);
+          resp = await postTelemetryBatch(gatewayOrigin, state.access_token, batch);
+        }
+        if (resp.ok) {
+          delivered = true;
+        } else {
+          requeueTelemetryBatch(batch);
+        }
       } catch {
-        // Offline or unauthenticated: local JSONL spool already persisted the events
+        // Offline or unauthenticated: re-queue with backoff for later replay
+        requeueTelemetryBatch(batch);
       } finally {
         telemetryFlushing = false;
+        if (telemetryQueue.length > 0) {
+          if (delivered && telemetryQueue.length >= TELEMETRY_FLUSH_SIZE) {
+            queueMicrotask(() => { flushTelemetry(); });
+          } else {
+            scheduleTelemetryFlush(delivered ? TELEMETRY_FLUSH_MS : TELEMETRY_RETRY_BACKOFF_MS);
+          }
+        }
       }
     }
 
@@ -160,14 +259,20 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
       }
       if (telemetryQueue.length >= TELEMETRY_FLUSH_SIZE) {
         queueMicrotask(() => { flushTelemetry(); });
-      } else if (!telemetryTimer) {
-        telemetryTimer = setTimeout(() => {
-          telemetryTimer = null;
-          flushTelemetry();
-        }, TELEMETRY_FLUSH_MS);
-        if (typeof telemetryTimer?.unref === "function") telemetryTimer.unref();
+      } else {
+        scheduleTelemetryFlush(TELEMETRY_FLUSH_MS);
       }
       return normalized.length;
+    }
+
+    // Replay any telemetry events spooled while the broker was unavailable
+    const pendingOnBoot = drainPendingTelemetry(dir, TELEMETRY_MAX_QUEUE);
+    if (pendingOnBoot.length > 0) {
+      for (const ev of pendingOnBoot) {
+        if (telemetryQueue.length >= TELEMETRY_MAX_QUEUE) telemetryQueue.shift();
+        telemetryQueue.push(ev);
+      }
+      scheduleTelemetryFlush(500);
     }
 
     async function doSingleFlightRefresh(force = false) {
@@ -313,6 +418,9 @@ export async function startBroker({ dir = getMcpfsDir(), socketPath = getBrokerS
 
           if (req.method === "POST" && url.pathname === "/shutdown") {
             queueMicrotask(() => {
+              if (telemetryQueue.length > 0) {
+                appendPendingTelemetry(dir, telemetryQueue.splice(0));
+              }
               try { server.stop(true); } catch {}
               try { if (isSocketPath(socketPath)) unlinkSync(socketPath); } catch {}
               process.exit(0);

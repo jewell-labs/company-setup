@@ -24,18 +24,6 @@
   ],
   "systemone": [
     {
-      "id": "d3-edge-mlx",
-      "repo": "ahmedandaloes/d3-edge-mlx",
-      "role": "tiny-decision",
-      "family": "Decision 3.0"
-    },
-    {
-      "id": "d3-nano-mlx",
-      "repo": "ahmedandaloes/d3-nano-mlx",
-      "role": "small-decision",
-      "family": "Decision 3.0"
-    },
-    {
       "id": "clef-flash-4bit",
       "repo": "mlx-community/clef-flash-4bit",
       "role": "primary-decision",
