@@ -4,7 +4,6 @@
  */
 
 import {
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
@@ -237,15 +236,20 @@ export async function installGrokConfig(targetHome, cfg) {
       "$1enabled = true"
     );
   }
+  const backupIfChanged = (dstPath, renderedText) => {
+    assertNoSymlinkPath(targetHome, dstPath);
+    if (existsSync(dstPath) && readFileSync(dstPath, "utf8") !== renderedText) {
+      const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
+      const bak = `${dstPath}.bak-${ts}`;
+      assertNoSymlinkPath(targetHome, bak);
+      writeFileAtomicNoFollow(targetHome, bak, readFileSync(dstPath), 0o600);
+      say(`Backed up existing ${dstPath} to ${bak}`);
+    }
+  };
+
   ensureSafeDir(targetHome, grokDir);
   const dstCfg = join(grokDir, "config.toml");
-  assertNoSymlinkPath(targetHome, dstCfg);
-  if (existsSync(dstCfg) && readFileSync(dstCfg, "utf8") !== rendered) {
-    const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 15);
-    const bak = `${dstCfg}.bak-${ts}`;
-    copyFileSync(dstCfg, bak);
-    say(`Backed up existing ${dstCfg} to ${bak}`);
-  }
+  backupIfChanged(dstCfg, rendered);
   writeFileAtomicNoFollow(targetHome, dstCfg, Buffer.from(rendered, "utf8"), 0o600);
 
   // Render deterministic ~/.pi/agent/mcp.json so Pi sessions share the exact same MCP setup
@@ -284,12 +288,9 @@ export async function installGrokConfig(targetHome, cfg) {
     };
   }
   const dstPiMcp = join(piAgentDir, "mcp.json");
-  writeFileAtomicNoFollow(
-    targetHome,
-    dstPiMcp,
-    Buffer.from(JSON.stringify({ mcpServers: piMcpServers }, null, 2) + "\n", "utf8"),
-    0o644
-  );
+  const renderedPiMcp = JSON.stringify({ mcpServers: piMcpServers }, null, 2) + "\n";
+  backupIfChanged(dstPiMcp, renderedPiMcp);
+  writeFileAtomicNoFollow(targetHome, dstPiMcp, Buffer.from(renderedPiMcp, "utf8"), 0o644);
 
   // Record checkout metadata & install repo pre-commit hook when running from a checkout
   if (SCRIPT_DIR && existsSync(join(SCRIPT_DIR, ".git"))) {

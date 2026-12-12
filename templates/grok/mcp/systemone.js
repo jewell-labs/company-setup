@@ -9,6 +9,15 @@ export const SYSTEM_ONE_MODELS = {
   text: ["OpenJev-Flash-9B-MLX-4bit", "clef-flash-4bit", "Qwen3.5-9B-4bit"],
 };
 
+export const CALIBRATED_SYSTEM_ONE_MODELS = new Set([
+  ...SYSTEM_ONE_MODELS.multimodal,
+  ...SYSTEM_ONE_MODELS.text,
+]);
+
+export function isCalibratedSystemOneModel(model) {
+  return typeof model === "string" && CALIBRATED_SYSTEM_ONE_MODELS.has(model.trim());
+}
+
 export function isValidSystemOneAnswers(answers) {
   return Boolean(answers && typeof answers === "object" && !Array.isArray(answers) && Object.keys(answers).length > 0);
 }
