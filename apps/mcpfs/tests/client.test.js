@@ -276,7 +276,7 @@ describe("local mcpfs auth broker, headers-helper, stdio-shim & sync-app CLI", (
     mkdirSync(realTarget, { mode: 0o700 });
     const symlinkDir = join(tmpRoot, "sym-dir");
     symlinkSync(realTarget, symlinkDir);
-    expect(() => ensureSafeMcpfsDir(symlinkDir)).toThrow(/symlinked mcpfs directory/i);
+    expect(() => ensureSafeMcpfsDir(symlinkDir)).toThrow(/symlink/i);
 
     const brokerRes = await spawnCollect([process.execPath, BROKER_SCRIPT, "--quiet"], {
       env: { MCPFS_DIR: symlinkDir, MCPFS_BROKER_SOCKET: join(symlinkDir, "broker.sock") },

@@ -6,6 +6,7 @@ import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { checkFail, checkPass, sh, shQuote, userHomeDir, writeIfChanged } from "./common.js";
+import { ensureSafeDir } from "./safe-fs.js";
 
 export const SESSION = "720h";
 export const TUNNEL_PROTOCOLS = new Set(["http2", "quic", "auto"]);
@@ -64,16 +65,15 @@ export function installLocal({
   const hostname = `${host}.${apex}`;
   const homeDir = userHomeDir(sshUser);
   const cfg = join(homeDir, ".config", company, `${host}-ssh`);
-  mkdirSync(cfg, { recursive: true });
-  chmodSync(cfg, 0o700);
+  ensureSafeDir(homeDir, cfg, 0o700);
 
   let changed = false;
-  changed = writeIfChanged(join(cfg, "tunnel.id"), `${tunnelId}\n`, 0o644) || changed;
-  changed = writeIfChanged(join(cfg, "tunnel.token"), runToken, 0o600) || changed;
+  changed = writeIfChanged(join(cfg, "tunnel.id"), `${tunnelId}\n`, 0o644, homeDir) || changed;
+  changed = writeIfChanged(join(cfg, "tunnel.token"), runToken, 0o600, homeDir) || changed;
 
   const runner = join(cfg, "run-tunnel.sh");
   const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel --protocol ${shQuote(protocol)} run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
-  changed = writeIfChanged(runner, script, 0o755) || changed;
+  changed = writeIfChanged(runner, script, 0o755, homeDir) || changed;
 
   const caStageDir = stageDir || join(homedir(), ".config", company, `${host}-ssh-ca-stage`);
   mkdirSync(caStageDir, { recursive: true, mode: 0o700 });
@@ -156,7 +156,9 @@ echo "==> Done. macOS sshd is socket-activated, so new connections use the updat
   let agent = "skipped (LaunchDaemon managed)";
   if (!skipLaunchAgent) {
     const label = `com.${company}.${host}-ssh-tunnel`;
-    const plistPath = join(homeDir, "Library", "LaunchAgents", `${label}.plist`);
+    const plistDir = join(homeDir, "Library", "LaunchAgents");
+    ensureSafeDir(homeDir, plistDir);
+    const plistPath = join(plistDir, `${label}.plist`);
     const plist = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -170,7 +172,7 @@ echo "==> Done. macOS sshd is socket-activated, so new connections use the updat
 </dict>
 </plist>
 `;
-    const plistChanged = writeIfChanged(plistPath, plist, 0o644);
+    const plistChanged = writeIfChanged(plistPath, plist, 0o644, homeDir);
     const uid = typeof process.getuid === "function" ? process.getuid() : Number(sh(["id", "-u"]).stdout.trim());
     const target = `gui/${uid}/${label}`;
     const loaded = sh(["launchctl", "print", target]).ok;
@@ -189,7 +191,9 @@ echo "==> Done. macOS sshd is socket-activated, so new connections use the updat
     }
   }
 
-  const logout = join(homeDir, ".local", "bin", `${host}-ssh-logout`);
+  const logoutDir = join(homeDir, ".local", "bin");
+  ensureSafeDir(homeDir, logoutDir);
+  const logout = join(logoutDir, `${host}-ssh-logout`);
   const logoutBody = `#!/bin/sh
 set -e
 rm -f \\
@@ -197,7 +201,7 @@ rm -f \\
   "$HOME/.cloudflared/"${shQuote(`${team}.cloudflareaccess.com`)}*
 echo "Logged out of Access for ${hostname}. Next ssh ${host} will open a browser."
 `;
-  writeIfChanged(logout, logoutBody, 0o755);
+  writeIfChanged(logout, logoutBody, 0o755, homeDir);
 
   return { agent, logout, caInstaller, tunnelChanged: changed };
 }

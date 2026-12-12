@@ -16,7 +16,10 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { die } from "./common.js";
+
+function refuse(msg) {
+  throw new Error(msg);
+}
 
 function lstatOrNull(p) {
   try {
@@ -31,15 +34,20 @@ export function assertNoSymlinkPath(rootDir, targetPath) {
   const rootAbs = resolve(rootDir);
   const targetAbs = resolve(targetPath);
   const rel = relative(rootAbs, targetAbs);
-  if (!rel || rel.startsWith("..") || rel.startsWith(sep)) {
-    die(`Refusing path outside target home (${rootAbs}): ${targetAbs}`);
+  if (rel.startsWith("..") || rel.startsWith(sep)) {
+    refuse(`Refusing path outside target home (${rootAbs}): ${targetAbs}`);
   }
+  const rootLst = lstatOrNull(rootAbs);
+  if (rootLst?.isSymbolicLink()) {
+    refuse(`Refusing symlinked root: ${rootAbs}`);
+  }
+  if (!rel) return;
   let cur = rootAbs;
   for (const part of rel.split(sep).filter(Boolean)) {
     cur = join(cur, part);
     const lst = lstatOrNull(cur);
     if (lst && lst.isSymbolicLink()) {
-      die(`Refusing symlinked path component under ${rootAbs}: ${cur}`);
+      refuse(`Refusing symlinked path component under ${rootAbs}: ${cur}`);
     }
   }
 }
@@ -55,7 +63,7 @@ export function ensureSafeDir(rootDir, dirPath, mode = null) {
     if (!lst) {
       mkdirSync(cur, mode ? { mode } : undefined);
     } else if (lst.isSymbolicLink() || !lst.isDirectory()) {
-      die(`Refusing non-directory or symlinked path: ${cur}`);
+      refuse(`Refusing non-directory or symlinked path: ${cur}`);
     }
   }
   if (mode !== null) {
@@ -69,7 +77,10 @@ export function writeFileAtomicNoFollow(rootDir, dstPath, contentBuf, mode) {
   assertNoSymlinkPath(rootDir, dstPath);
   const existing = lstatOrNull(dstPath);
   if (existing && (existing.isSymbolicLink() || !existing.isFile())) {
-    die(`Refusing to overwrite symlink or non-regular file: ${dstPath}`);
+    refuse(`Refusing to overwrite symlink or non-regular file: ${dstPath}`);
+  }
+  if (existing?.isFile()) {
+    unlinkSync(dstPath);
   }
   const tmpPath = join(dirname(dstPath), `.tmp.${process.pid}.${randomBytes(8).toString("hex")}`);
   const flags = fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL | (fsConstants.O_NOFOLLOW || 0);
@@ -84,4 +95,15 @@ export function writeFileAtomicNoFollow(rootDir, dstPath, contentBuf, mode) {
   }
   chmodSync(tmpPath, mode);
   renameSync(tmpPath, dstPath);
+}
+
+/** Unlink a regular non-symlink file under rootDir; refuse symlinks and non-files. */
+export function unlinkRegularFileNoFollow(rootDir, targetPath) {
+  assertNoSymlinkPath(rootDir, targetPath);
+  const lst = lstatOrNull(targetPath);
+  if (!lst) return;
+  if (lst.isSymbolicLink() || !lst.isFile()) {
+    refuse(`Refusing to unlink symlink or non-regular file: ${targetPath}`);
+  }
+  unlinkSync(targetPath);
 }

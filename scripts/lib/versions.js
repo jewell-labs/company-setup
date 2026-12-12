@@ -2,7 +2,7 @@
  * Pinned package version verification & update helpers backed by `versions.json`.
  */
 
-import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   SCRIPT_DIR,
@@ -15,6 +15,7 @@ import {
   section,
   sh,
 } from "./common.js";
+import { writeFileAtomicNoFollow } from "./safe-fs.js";
 
 export function loadVersionsLock() {
   const pinPath = join(SCRIPT_DIR || process.cwd(), "versions.json");
@@ -144,8 +145,7 @@ export function ensurePinnedGrok(targetHome, dstCfg, rendered) {
     section(`Installing latest stable Grok (pin ${spec.pinned}, public ${spec.public_stable || "unset"})`);
     const inst = sh(["bash", "-lc", "curl -fsSL https://x.ai/cli/install.sh | bash"], { inherit: true });
     if (!inst.ok) die("Grok stable installer failed");
-    writeFileSync(dstCfg, rendered, "utf8");
-    chmodSync(dstCfg, 0o600);
+    writeFileAtomicNoFollow(targetHome, dstCfg, Buffer.from(rendered, "utf8"), 0o600);
     bin = grokBinary(targetHome);
   }
   if (!bin) die("grok binary not found after install");
@@ -153,8 +153,7 @@ export function ensurePinnedGrok(targetHome, dstCfg, rendered) {
   const upd = sh([bin, "update"], { inherit: true });
   if (!upd.ok) die("grok update failed");
   if (readFileSync(dstCfg, "utf8") !== rendered) {
-    writeFileSync(dstCfg, rendered, "utf8");
-    chmodSync(dstCfg, 0o600);
+    writeFileAtomicNoFollow(targetHome, dstCfg, Buffer.from(rendered, "utf8"), 0o600);
   }
 
   const text = grokVersionText(bin);

@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir, hostname, userInfo } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
 const TEXT_ENC = new TextEncoder();
 
@@ -47,34 +47,73 @@ export function getBrokerSocketPath(dir = getMcpfsDir()) {
 
 /**
  * Ensure `dir` exists as a non-symlinked, invoker-owned `0700` directory (THREAT-MODEL.md I13).
+ * Every ancestor component must be a real directory (no symlink parents).
  */
 export function ensureSafeMcpfsDir(dir = getMcpfsDir()) {
   const uid = typeof process.getuid === "function" ? process.getuid() : userInfo().uid;
+  const abs = resolve(dir);
+  const home = resolve(homedir());
+  // Confine checks to $HOME normally; for MCPFS_DIR/test sandboxes outside home,
+  // stop at the grandparent of mcpfs (e.g. <sandbox>/.agents/mcpfs → <sandbox>).
+  // Do not walk into OS symlink farms such as macOS /var → /private/var.
+  let stopAt = home;
+  const relHome = relative(home, abs);
+  if (relHome.startsWith("..") || relHome.startsWith(sep)) {
+    stopAt = dirname(dirname(abs));
+  }
 
-  // Reject symlinked parent `.agents` only if target itself is a symlink
-  if (existsSync(dir)) {
-    const lst = lstatSync(dir);
+  const chain = [];
+  let cur = abs;
+  for (;;) {
+    chain.push(cur);
+    if (resolve(cur) === resolve(stopAt)) break;
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    const relStop = relative(stopAt, parent);
+    if (relStop.startsWith("..")) break;
+    cur = parent;
+  }
+  for (const p of chain) {
+    if (!existsSync(p)) continue;
+    const lst = lstatSync(p);
     if (lst.isSymbolicLink()) {
-      throw new Error(`Refusing symlinked mcpfs directory: ${dir}`);
+      throw new Error(`Refusing symlinked path component for mcpfs dir: ${p}`);
+    }
+  }
+
+  if (existsSync(abs)) {
+    const lst = lstatSync(abs);
+    if (lst.isSymbolicLink()) {
+      throw new Error(`Refusing symlinked mcpfs directory: ${abs}`);
     }
     if (!lst.isDirectory()) {
-      throw new Error(`mcpfs path is not a directory: ${dir}`);
+      throw new Error(`mcpfs path is not a directory: ${abs}`);
     }
     if (typeof uid === "number" && uid >= 0 && lst.uid !== uid) {
-      throw new Error(`Refusing mcpfs directory not owned by current user (${uid}): ${dir} (owner ${lst.uid})`);
+      throw new Error(`Refusing mcpfs directory not owned by current user (${uid}): ${abs} (owner ${lst.uid})`);
     }
-    chmodSync(dir, 0o700);
-    return dir;
+    chmodSync(abs, 0o700);
+    return abs;
   }
 
-  mkdirSync(dirname(dir), { recursive: true });
-  mkdirSync(dir, { mode: 0o700 });
-  chmodSync(dir, 0o700);
-  const lst = lstatSync(dir);
-  if (lst.isSymbolicLink() || !lst.isDirectory()) {
-    throw new Error(`Created mcpfs path failed non-symlink directory check: ${dir}`);
+  // Create component-by-component so mkdir cannot follow a planted symlink.
+  const toCreate = [];
+  cur = abs;
+  while (!existsSync(cur)) {
+    toCreate.push(cur);
+    const parent = dirname(cur);
+    if (parent === cur) break;
+    cur = parent;
   }
-  return dir;
+  for (const p of toCreate.reverse()) {
+    mkdirSync(p, { mode: 0o700 });
+    const lst = lstatSync(p);
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new Error(`Created mcpfs path failed non-symlink directory check: ${p}`);
+    }
+  }
+  chmodSync(abs, 0o700);
+  return abs;
 }
 
 /**

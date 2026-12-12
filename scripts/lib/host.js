@@ -9,7 +9,6 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -40,7 +39,14 @@ import {
   validateSlug,
   validateUint,
   writeFileAtomic,
+  writeIfChanged,
 } from "./common.js";
+import {
+  assertNoSymlinkPath,
+  ensureSafeDir,
+  unlinkRegularFileNoFollow,
+  writeFileAtomicNoFollow,
+} from "./safe-fs.js";
 import {
   DEFAULT_CLIENT_ALIVE_COUNT_MAX,
   DEFAULT_CLIENT_ALIVE_INTERVAL,
@@ -325,7 +331,7 @@ export async function runHostSetup(cfg) {
   if (cfg.omlxEnabled) {
     section("Configuring local oMLX templates (~/.omlx)");
     for (const sub of ["bin", "models", "cache", "logs"]) {
-      mkdirSync(join(home, ".omlx", sub), { recursive: true });
+      ensureSafeDir(home, join(home, ".omlx", sub));
     }
 
     const runTmpl = join(WORK_DIR, "run-omlx-serve.sh");
@@ -337,9 +343,7 @@ export async function runHostSetup(cfg) {
       .replaceAll("{omlx_host}", cfg.omlxHost)
       .replaceAll("{omlx_port}", String(cfg.omlxPort));
     const dstRun = join(home, ".omlx", "bin", "run-omlx-serve.sh");
-    if (!existsSync(dstRun) || readFileSync(dstRun, "utf8") !== renderedRun) {
-      writeFileSync(dstRun, renderedRun, "utf8");
-      chmodSync(dstRun, 0o755);
+    if (writeIfChanged(dstRun, renderedRun, 0o755, home)) {
       omlxChanged = true;
     }
 
@@ -364,11 +368,14 @@ export async function runHostSetup(cfg) {
       const parsed = JSON.parse(rawSettings);
       parsed.server = parsed.server || {};
       parsed.server.port = Number(cfg.omlxPort);
-      writeFileAtomic(dstSettings, JSON.stringify(parsed, null, 2) + "\n", 0o600);
+      writeFileAtomic(dstSettings, JSON.stringify(parsed, null, 2) + "\n", 0o600, home);
       omlxChanged = true;
       say(`Wrote ${dstSettings} (mode 600)`);
     } else {
-      try { chmodSync(dstSettings, 0o600); } catch {}
+      try {
+        assertNoSymlinkPath(home, dstSettings);
+        chmodSync(dstSettings, 0o600);
+      } catch {}
       say(`Preserved existing ${dstSettings} (pass --force-omlx-config to overwrite).`);
     }
 
@@ -382,7 +389,7 @@ export async function runHostSetup(cfg) {
         .replaceAll("{apex}", apex)
         .replaceAll("{omlx_host}", cfg.omlxHost)
         .replaceAll("{omlx_port}", String(cfg.omlxPort));
-      writeFileSync(dstCatalog, renderedCat, "utf8");
+      writeFileAtomicNoFollow(home, dstCatalog, Buffer.from(renderedCat, "utf8"), 0o644);
       say(`Installed ${dstCatalog}`);
     }
   }
@@ -460,7 +467,7 @@ export async function runHostSetup(cfg) {
   if (existsSync(oldAgent)) {
     const uid = typeof process.getuid === "function" ? process.getuid() : sh(["id", "-u"]).stdout.trim();
     sh(["launchctl", "bootout", `gui/${uid}/com.${company}.${hostName}-ssh-tunnel`]);
-    rmSync(oldAgent, { force: true });
+    unlinkRegularFileNoFollow(home, oldAgent);
     say(`Removed legacy user LaunchAgent ${oldAgent}`);
   }
 
@@ -505,8 +512,8 @@ export async function runHostSetup(cfg) {
 
   const authKeys = join(home, ".ssh", "authorized_keys");
   if (!cfg.keepAuthorizedKeys && existsSync(authKeys) && statSync(authKeys).size > 0) {
-    writeFileSync(authKeys, "", "utf8");
-    chmodSync(authKeys, 0o600);
+    unlinkRegularFileNoFollow(home, authKeys);
+    writeFileAtomicNoFollow(home, authKeys, Buffer.alloc(0), 0o600);
     say(`Cleared static keys from ${authKeys} (short-lived Access certs only).`);
   }
 
