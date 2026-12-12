@@ -95,6 +95,35 @@ describe("safe-fs symlink confinement", () => {
   });
 });
 
+describe("P5-home writers pass rootDir", () => {
+  test("host/client/cloudflare-local/grok home writes use safe-fs or rootDir", () => {
+    const files = [
+      "scripts/lib/host.js",
+      "scripts/lib/client.js",
+      "scripts/lib/cloudflare-local.js",
+      "scripts/lib/grok.js",
+    ];
+    const dangerous = /\b(writeFileSync|mkdirSync)\s*\(/;
+    for (const rel of files) {
+      const text = readFileSync(join(import.meta.dir, "..", rel), "utf8");
+      const lines = text.split("\n");
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (!dangerous.test(line)) continue;
+        if (line.includes("WORK_DIR") || line.includes("stage,") || line.includes("join(stage")) continue;
+        if (line.includes("//") && line.trim().startsWith("//")) continue;
+        // Allow WORK_DIR / LaunchDaemon staging and portless system paths only
+        if (/WORK_DIR|\/Library\/LaunchDaemons|portless|stagePlist|join\(stage/.test(line)) continue;
+        if (/writeFileSync\(\s*tmpPortless|writeFileSync\(\s*path,|mkdirSync\(stage/.test(line)) continue;
+        // Fail if writing under home-like joins without going through safe helpers on nearby lines
+        if (/home|targetHome|localHome|homedir\(/.test(line)) {
+          throw new Error(`${rel}:${i + 1} looks like a home write via ${line.trim()} — use safe-fs / writeIfChanged(..., rootDir)`);
+        }
+      }
+    }
+  });
+});
+
 describe("ensureSafeMcpfsDir ancestor checks", () => {
   test("refuses when an ancestor of mcpfs dir is a symlink", () => {
     const root = tmp();

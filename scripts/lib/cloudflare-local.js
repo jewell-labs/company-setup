@@ -2,9 +2,8 @@
  * Local macOS Cloudflare Tunnel runner/SSH-CA staging, summary formatting, and edge probes.
  */
 
-import { chmodSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { checkFail, checkPass, sh, shQuote, userHomeDir, writeIfChanged } from "./common.js";
 import { ensureSafeDir } from "./safe-fs.js";
 
@@ -93,17 +92,17 @@ export function installLocal({
   const script = `#!/bin/sh\nexec ${shQuote(binary)} tunnel --protocol ${shQuote(protocol)} run --token-file ${shQuote(join(cfg, "tunnel.token"))}\n`;
   changed = writeIfChanged(runner, script, 0o755, homeDir) || changed;
 
+  const stageHome = stageDir ? resolve(stageDir) : resolve(homedir());
   const caStageDir = stageDir || join(homedir(), ".config", company, `${host}-ssh-ca-stage`);
-  mkdirSync(caStageDir, { recursive: true, mode: 0o700 });
-  chmodSync(caStageDir, 0o700);
+  ensureSafeDir(stageHome, caStageDir, 0o700);
 
-  writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644);
+  writeIfChanged(join(caStageDir, "cloudflare-access-ca.pub"), `${caPub}\n`, 0o644, stageHome);
   const principalsBody =
     `# Cloudflare Access identities allowed to log in as ${sshUser} via short-lived SSH certs.\n` +
     `# Principals are namespaced as ${company}:<email-local-part> for multi-company CA isolation.\n` +
     emailPrincipals(emails, { companySlug: company }).join("\n") +
     "\n";
-  writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644);
+  writeIfChanged(join(caStageDir, `auth_principals-${sshUser}`), principalsBody, 0o644, stageHome);
 
   const sshdDropin = [
     "# Trust Cloudflare Access short-lived SSH certificates (managed by company-setup CLOUDFLARE.md)",
@@ -118,7 +117,7 @@ export function installLocal({
     `ClientAliveCountMax ${aliveCountMax}`,
     "",
   ].join("\n");
-  writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644);
+  writeIfChanged(join(caStageDir, "300-cloudflare-ssh-ca.conf"), sshdDropin, 0o644, stageHome);
 
   const caInstaller = join(caStageDir, "install-ssh-ca.sh");
   const caInstallerBody = `#!/bin/zsh
@@ -131,6 +130,7 @@ fi
 
 STAGE=${shQuote(caStageDir)}
 SSH_USER=${shQuote(sshUser)}
+COMPANY=${shQuote(company)}
 ALLOWED_UID="\${SUDO_UID:-0}"
 
 for p in "$STAGE" "$STAGE/cloudflare-access-ca.pub" "$STAGE/auth_principals-$SSH_USER" "$STAGE/300-cloudflare-ssh-ca.conf"; do
@@ -155,7 +155,34 @@ CA_LINE="$(cat "$STAGE/cloudflare-access-ca.pub")"
 if ! grep -Fqx "$CA_LINE" /etc/ssh/cloudflare-access-ca.pub; then
   printf '%s\\n' "$CA_LINE" >> /etc/ssh/cloudflare-access-ca.pub
 fi
-install -o root -g wheel -m 644 "$STAGE/auth_principals-$SSH_USER" "/etc/ssh/auth_principals/$SSH_USER"
+PRINC_DST="/etc/ssh/auth_principals/$SSH_USER"
+PRINC_NEW="$STAGE/auth_principals-$SSH_USER"
+PREFIX="$COMPANY:"
+# Refuse bare local-part principals (multi-CA collision). Merge other companies' namespaced lines.
+if [[ -f "$PRINC_DST" ]]; then
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ -z "$line" || "$line" == \\#* ]] && continue
+    if [[ "$line" != *:* && "$line" != *@* ]]; then
+      echo "Refusing bare local-part principal on multi-company host: $line (re-run install after migrating to {company}:local + email)" >&2
+      exit 1
+    fi
+  done < "$PRINC_DST"
+  {
+    echo "# Cloudflare Access identities (merged; company-namespaced)"
+    while IFS= read -r line || [[ -n "$line" ]]; do
+      [[ -z "$line" || "$line" == \\#* ]] && continue
+      # Keep only foreign company-prefixed principals; this company's lines + emails come from the staged file
+      if [[ "$line" == *:* && "$line" != "$PREFIX"* ]]; then
+        echo "$line"
+      fi
+    done < "$PRINC_DST"
+    grep -v '^#' "$PRINC_NEW" | grep -v '^$' || true
+  } > "$PRINC_DST.merged"
+  install -o root -g wheel -m 644 "$PRINC_DST.merged" "$PRINC_DST"
+  rm -f "$PRINC_DST.merged"
+else
+  install -o root -g wheel -m 644 "$PRINC_NEW" "$PRINC_DST"
+fi
 DROPIN="/etc/ssh/sshd_config.d/300-cloudflare-ssh-ca.conf"
 DROPIN_BAK="$DROPIN.bak-company-setup"
 rm -f "$DROPIN_BAK"
@@ -182,7 +209,7 @@ sshd -T | grep -iE '^(trustedusercakeys|authorizedprincipalsfile|authorizedkeysf
 
 echo "==> Done. macOS sshd is socket-activated, so new connections use the updated config without a reload."
 `;
-  writeIfChanged(caInstaller, caInstallerBody, 0o700);
+  writeIfChanged(caInstaller, caInstallerBody, 0o700, stageHome);
 
   let agent = "skipped (LaunchDaemon managed)";
   if (!skipLaunchAgent) {

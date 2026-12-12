@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { accessIncludesAllowed } from "./lib/cloudflare-access.js";
+import { accessIncludesAllowed, planAccessPolicyReconcile } from "./lib/cloudflare-access.js";
 import { emailPrincipals } from "./lib/cloudflare-local.js";
 
 describe("accessIncludesAllowed", () => {
@@ -42,6 +42,23 @@ describe("accessIncludesAllowed", () => {
       },
     ];
     expect(accessIncludesAllowed(policies, ["alice@example.com"])).toBe(false);
+  });
+});
+
+describe("planAccessPolicyReconcile", () => {
+  test("updates primary allow and deletes surplus allow policies", () => {
+    const plan = planAccessPolicyReconcile(
+      [
+        { id: "p1", name: "allow-company", decision: "allow", precedence: 1, include: [{ email_domain: { domain: "example.com" } }] },
+        { id: "p2", name: "legacy-everyone", decision: "allow", precedence: 2, include: [{ everyone: {} }] },
+        { id: "p3", name: "deny-bots", decision: "deny", precedence: 3, include: [{ everyone: {} }] },
+      ],
+      ["alice@example.com"],
+      "",
+    );
+    expect(plan.primaryId).toBe("p1");
+    expect(plan.deleteIds).toEqual(["p2"]);
+    expect(plan.body.include).toEqual([{ email: { email: "alice@example.com" } }]);
   });
 });
 

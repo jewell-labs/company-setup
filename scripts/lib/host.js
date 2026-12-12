@@ -237,6 +237,7 @@ export async function verifyHost(cfg) {
       host: hostName,
       omlxHost: cfg.omlxEnabled ? cfg.omlxHost : "",
       omlxPort: String(cfg.omlxPort),
+      emails: Array.isArray(cfg.emails) ? cfg.emails : String(cfg.emails || "").split(",").map((e) => e.trim()).filter(Boolean),
       onCheck(level, message) {
         (reporters[level] || checkFail)(message);
       },
