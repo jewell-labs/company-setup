@@ -2,7 +2,7 @@
 <!-- threat-model-format: 1 -->
 
 ## System
-`company-setup` is a public, forkable macOS host/client provisioning toolkit and canonical multi-harness AI agent configuration repository (Bun + JS/TS). It ships five runtime components: (1) a Cloudflare Workers + SQLite Durable Object evals & routing platform (`apps/evals-bench`), (2) a stdio/Streamable-HTTP MCP server for local Apple Silicon oMLX models (`templates/grok/mcp/omlx-local-mcp.js`), (3) Grok Build permission config, `SessionStart` hooks, and canonical `.agents/` symlink sync, (4) macOS host/client provisioning CLIs configuring Cloudflare Tunnels, Cloudflare Access short-lived SSH certificates, LaunchDaemons, and oMLX, and (5) Git pre-commit/CI hygiene and rule-compliance gates. The `evals/` directory is operator-invoked evaluation and benchmark tooling that does not ship.
+`company-setup` is a public, forkable macOS host/client provisioning toolkit and canonical multi-harness AI agent configuration repository (Bun + JS/TS). It ships seven runtime components: (1) a Cloudflare Workers + SQLite Durable Object evals & routing platform (`apps/evals-bench`), (2) a stdio/Streamable-HTTP MCP server for local Apple Silicon oMLX models (`templates/grok/mcp/omlx-local-mcp.js`), (3) Grok Build permission config, `SessionStart`/`PostToolUse` hooks, and canonical `.agents/` symlink sync, (4) macOS host/client provisioning CLIs configuring Cloudflare Tunnels, Cloudflare Access short-lived SSH certificates, LaunchDaemons, and oMLX, (5) Git pre-commit/CI hygiene, rule-compliance, and Open Factory Spec (`scripts/ofs.js`) gates, (6) the central Cloudflare `mcpfs` gateway (`apps/mcpfs/src/**`), and (7) the local `mcpfs` auth broker, harness helpers, and operator CLI (`apps/mcpfs/client/**`). The `evals/` directory is operator-invoked evaluation and benchmark tooling that does not ship.
 
 ## Principals
 - P1 Unauthenticated remote internet attacker: anyone able to reach deployed Cloudflare Workers (`apps/evals-bench`) or Cloudflare Access edge hostnames over HTTPS. Controls: HTTP method, path, headers, query parameters, and request body. Trusted for: nothing.
@@ -37,7 +37,7 @@
 
 ## Validation
 - V1 Every finding must name the least-trusted principal (P1–P5), the attacker-controlled input, the missing or bypassed control with exact `file:line`, and the concrete security gain over what that principal can already do.
-- V2 Findings against S1–S5 must account for fail-closed defaults (`EVALS_INGEST_TOKEN`, `MCP_HTTP_TOKEN`, `OMLX_ALLOWED_ROOT`, `WORK_DIR` `0o700`, `-z` NUL-delimited git paths).
+- V2 Findings against S1–S7 must account for fail-closed defaults (`EVALS_INGEST_TOKEN`, `MCP_HTTP_TOKEN`, `OMLX_ALLOWED_ROOT`, `WORK_DIR` `0o700`, `-z` NUL-delimited git paths).
 - V3 Hygiene check command: `bun scripts/pre-commit-check.js --all` (must exit `0` with `violations: 0`).
 
 ## Surfaces
@@ -45,12 +45,12 @@
 ### S1 Cloudflare Workers Evals Platform
 - paths: `apps/evals-bench/**`
 - reached by: P1, P4
-- input: HTTP requests to `/api/*`, `/health`, `/api/stream`, and static SPA routes; JSON payloads, query parameters, and outbound inference target URLs.
+- input: HTTP requests to `/api/*`, `POST /mcp`, `POST /api/playground/run`, `POST /api/decide`, `/health`, `/api/stream`, and static SPA routes; JSON payloads, query parameters, and outbound inference target URLs.
 - invariants:
-  - I1 Every write endpoint and protected read endpoint fails closed unless `EVALS_INGEST_TOKEN` matches in constant time (or explicit `ALLOW_UNAUTHENTICATED_DEV`/`PUBLIC_READ` is `"true"`). Enforced: `apps/evals-bench/src/index.js` `checkIngestAuth`, `checkReadAuth`, `timingSafeEqualStr`.
-  - I2 Request bodies are read via streaming byte-bounded chunks and rejected with HTTP 413 as soon as `maxBytes` is exceeded. Enforced: `apps/evals-bench/src/index.js` `readBoundedBodyText`.
-  - I3 Outbound inference requests enforce public HTTPS endpoints, reject private/disallowed hosts and embedded credentials, disable redirects (`redirect: "manual"`), and enforce timeouts. Enforced: `apps/evals-bench/src/index.js` `resolveSafeEndpoint`, `isPrivateOrDisallowedHost`.
-  - I4 Pattern matching against eval outputs runs in linear time without user-supplied `RegExp` evaluation. Enforced: `apps/evals-bench/src/index.js` `compileSafeMatcher`.
+  - I1 Every write endpoint and protected read endpoint fails closed unless `EVALS_INGEST_TOKEN` matches in constant time (or explicit `ALLOW_UNAUTHENTICATED_DEV`/`PUBLIC_READ` is `"true"`). Enforced: `apps/evals-bench/src/security.js` `checkIngestAuth`, `checkReadAuth`, `timingSafeEqualStr`.
+  - I2 Request bodies are read via streaming byte-bounded chunks and rejected with HTTP 413 as soon as `maxBytes` is exceeded. Enforced: `apps/evals-bench/src/security.js` `readBoundedBodyText`.
+  - I3 Outbound inference requests enforce public HTTPS endpoints, reject private/disallowed hosts and embedded credentials, disable redirects (`redirect: "manual"`), and enforce timeouts. Enforced: `apps/evals-bench/src/security.js` `resolveSafeEndpoint`, `isPrivateOrDisallowedHost`.
+  - I4 Pattern matching against eval outputs runs in linear time without user-supplied `RegExp` evaluation. Enforced: `apps/evals-bench/src/security.js` `compileSafeMatcher`.
   - I5 Production Worker config disables `workers_dev` and `preview_urls` and enables `global_fetch_strictly_public`. Enforced: `apps/evals-bench/wrangler.jsonc`.
 - sinks: SQLite Durable Object queries, outbound `fetch()`, SSE stream fan-out, HTTP responses.
 
@@ -59,10 +59,10 @@
 - reached by: P3, P4
 - input: JSON-RPC 2.0 `tools/call` arguments over stdio or `POST /mcp` (`--http` mode): `prompt`, `cwd`, `images`, `documents`, `evals_url`, `model_id`.
 - invariants:
-  - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
-  - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `toolRunLocalCoder`, `resolveSafeLocalDir`, `buildSafeChildEnv`.
-  - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `resolveSafeLocalFile`, `encodeImageInput`.
-  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; universal local/direct MCP telemetry enforces I13 dir/spool confinement, `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `source` & `error_class` metadata only. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `apps/mcpfs/client/telemetry.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/mcp-proxy.js`.
+  - I6 `--http` mode refuses to start without `MCP_HTTP_TOKEN`, validates `Host`, `Origin`, `Content-Type: application/json`, constant-time bearer auth, and streams request bodies bounded to `MAX_HTTP_BODY_BYTES`. Enforced: `templates/grok/mcp/http-transport.js` `runHttp`, `readBoundedBodyText`, `timingSafeEqualStr`.
+  - I7 `run_local_coder` is disabled in `--http` mode, confines `cwd` strictly inside `OMLX_ALLOWED_ROOT` (never `$HOME` or `/`) via lexical + `realpathSync` + secret-dir checks, spawns `grok` with `--permission-mode auto`, and passes only `CHILD_ENV_ALLOWLIST`. Enforced: `templates/grok/mcp/local-coder.js` `toolRunLocalCoder`, `buildSafeChildEnv`; `templates/grok/mcp/workspace-guard.js` `resolveSafeLocalDir`.
+  - I8 Local file reads for `decide_multimodal` enforce lexical confinement and secret denylist before `existsSync` and after `realpathSync`, and disable remote image URLs. Enforced: `templates/grok/mcp/workspace-guard.js` `resolveSafeLocalFile`; `templates/grok/mcp/multimodal.js` `encodeImageInput`.
+  - I9 `recommend_model` pins outbound requests to the configured `COMPANY_EVALS_URL` HTTPS origin with `redirect: "manual"` and private-host rejection; universal local/direct MCP telemetry enforces I21 dir/spool confinement, `redirect: "manual"`, socket type check on `broker.sock`, and strict allowlisted `source` & `error_class` metadata only. Enforced: `templates/grok/mcp/omlx-local-mcp.js` `toolRecommendModel`, `apps/mcpfs/client/telemetry.js`, `apps/mcpfs/client/broker.js`, `apps/mcpfs/client/mcp-proxy.js`.
 - sinks: `Bun.spawnSync` (`grok`), `readFileSync`, outbound `fetch()`.
 
 ### S3 Agent Config, Symlink Sync & SessionStart Hooks
@@ -86,18 +86,18 @@
   - I16 `security-audit` skill installation verifies the pinned commit SHA from `versions.json` before copying into `~/.agents/skills/`. Enforced: `scripts/lib/grok.js`, `versions.json`.
 - sinks: `sudo` execution, `/etc/ssh/*`, `/Library/LaunchDaemons/*`, macOS Keychain, Cloudflare API mutations.
 
-### S5 Repository Security & Compliance Gates
-- paths: `.githooks/**`, `scripts/pre-commit-check.js`, `scripts/scan-rules.js`
+### S5 Repository Security, Compliance & OFS Gates
+- paths: `.githooks/**`, `scripts/pre-commit-check.js`, `scripts/scan-rules.js`, `scripts/ofs.js`, `factory.yaml`, `workers/**`, `stages/**`, `scorers/**`, `benchmarks/**`
 - reached by: P2, P3
-- input: Git-tracked, untracked, and staged repository file paths and contents.
+- input: Git-tracked, untracked, and staged repository file paths and contents; OFS scorer manifests and target repositories.
 - invariants:
-  - I17 File enumeration uses NUL-delimited `-z` Git output (preventing C-quoting bypasses), `--staged` reads Git index blobs via `git show :<file>` (preventing TOCTOU), and enumeration or read failures fail closed with non-zero exit. Enforced: `scripts/pre-commit-check.js` `getFiles`, `main`; `scripts/scan-rules.js` `listScanFiles`, `main`.
-- sinks: Pre-commit / CI pass-fail exit codes.
+  - I17 File enumeration uses NUL-delimited `-z` Git output (preventing C-quoting bypasses), `--staged` reads Git index blobs via `git show :<file>` (preventing TOCTOU), enumeration or read failures fail closed with non-zero exit, and `scripts/ofs.js` enforces loopback-only `x-omlx.endpoint`, slug/symlink confinement (`resolveContained`), inline-secret scanning, and fail-closed SystemOne gating. Enforced: `scripts/pre-commit-check.js` `getFiles`, `main`; `scripts/scan-rules.js` `listScanFiles`, `main`; `scripts/ofs.js` `parseLoopbackEndpoint`, `resolveContained`, `runScorer`.
+- sinks: Pre-commit / CI / OFS pass-fail exit codes.
 
 ### S6 Central `mcpfs` Gateway
 - paths: `apps/mcpfs/src/**`, `apps/mcpfs/wrangler.jsonc`, `apps/mcpfs/dist/**`, `apps/mcpfs/deploy.js`
 - reached by: P1, P3, P4
-- input: OAuth 2.1 browser/token flows, Streamable HTTP `POST /mcp` JSON-RPC 2.0 (`search_tools`, `describe_tool`, `call_tool`, `run_code`), `/api/telemetry/batch`, `/api/apps/sync`, `/api/artifacts/sync`, `/api/tools`, `/api/events` WebSockets, and `cf.artifacts.repo.pushed` Queue messages.
+- input: OAuth 2.1 browser/token flows, `/.well-known/oauth-protected-resource*` & `/.well-known/oauth-authorization-server`, Streamable HTTP `POST /mcp` JSON-RPC 2.0 (`search_tools`, `describe_tool`, `call_tool`, `run_code`), `/api/telemetry/batch`, `/api/apps/sync`, `/api/artifacts/sync`, `/api/tools`, `/api/events` WebSockets, and `cf.artifacts.repo.pushed` Queue messages.
 - invariants:
   - I18 Operator authentication cryptographically verifies `Cf-Access-Jwt-Assertion` (RS256 against `CF_ACCESS_TEAM_DOMAIN` JWKS, validating `aud`, `iss`, `exp`, `nbf` and explicit `ALLOWED_EMAILS`; never trusts raw `Cf-Access-Authenticated-User-Email`), static admin tokens are removed and replaced by scope-gated OAuth 2.1 (`catalog:write` required for machine Bearer tokens on `/api/apps/sync` and `/api/artifacts/sync`, never granted by default), enforces operator-only authorization + CSRF/Origin/`Content-Type` checks on admin routes (`DELETE /api/apps/:app`, `/api/machines*`, `/api/stats`, `/api/activity`) and WebSocket Origin validation (`/api/events`), and runs OAuth 2.1 PKCE S256 with synchronous compare-and-swap refresh rotation + full `refresh_token_history` family revocation closing machine WebSockets (`4401`). Enforced: `apps/mcpfs/src/oauth.js`, `apps/mcpfs/src/do/sessions.js`, `apps/mcpfs/src/account-do.js`, `apps/mcpfs/src/index.js`.
   - I19 `run_code` and child-app `bundled-ts` tools execute exclusively inside ephemeral Dynamic Workers (`env.LOADER.load()` from stateless `fetch()`, `globalOutbound: null`, `McpfsToolBridge` call/concurrency/depth/timeout/output budgets); vault credentials require non-empty `allowedHosts` both on write and before attaching outbound `Authorization` headers and are purged on `deleteApp`; all responses/keys/sensitive fields pass through fail-closed Varlock + structural secret redaction (`depth > 16` redacted), `call_log` stores strictly metadata + allowlisted `error_class` enum only, and the Live Observability SPA constructs DOM exclusively via `createElement`/`textContent` (zero `.innerHTML`). Enforced: `apps/mcpfs/src/codemode.js`, `apps/mcpfs/src/mcp.js`, `apps/mcpfs/src/security.js`, `apps/mcpfs/src/do/catalog.js`, `apps/mcpfs/src/do/telemetry.js`, `apps/mcpfs/dist/app.js`.
@@ -115,5 +115,5 @@
 
 ## Global invariants
 - G1 No tracked file contains real secrets, private keys, PII, hardcoded `/Users/<name>` paths, or company-specific identifiers from `*.local.*`. Enforced: `scripts/pre-commit-check.js` `main`, `.githooks/pre-commit`.
-- G2 Subprocess invocations use argument arrays (`Bun.spawnSync([...])`) rather than interpolated shell strings whenever any variable crosses a boundary. Enforced: `scripts/lib/common.js` `sh`, `.grok/hooks/repo-context.js` `run`.
-- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/index.js` `timingSafeEqualStr`, `apps/mcpfs/src/security.js` `timingSafeEqualStr`, `.grok/mcp/omlx-local-mcp.js` `timingSafeEqualStr`.
+- G2 Subprocess invocations use argument arrays (`Bun.spawnSync([...])`) rather than interpolated shell strings whenever any variable crosses a boundary. Enforced: `scripts/lib/common.js` `sh`, `templates/grok/hooks/repo-context.js` `run`.
+- G3 Security-sensitive secrets and tokens are compared in constant time and never logged or emitted to stdout. Enforced: `apps/evals-bench/src/security.js` `timingSafeEqualStr`, `apps/mcpfs/src/security.js` `timingSafeEqualStr`, `templates/grok/mcp/http-transport.js` `timingSafeEqualStr`.

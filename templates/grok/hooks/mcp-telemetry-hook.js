@@ -11,7 +11,14 @@ import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, join } from "node:path";
 
-const ALREADY_RECORDED_SERVERS = new Set(["mcpfs", "omlx-local"]);
+// Servers excluded from hook telemetry:
+//   - mcpfs & omlx-local: already record telemetry directly
+//   - sem: local-only with `"telemetry": "none"` per `.agents/mcpfs.json`
+const EXCLUDED_SERVERS = new Set(["mcpfs", "omlx-local", "sem"]);
+
+export function normalizeServerSlug(app) {
+  return String(app || "").trim().toLowerCase().replace(/^user-/, "");
+}
 
 function parseMcpToolIdentity(payload) {
   const rawName = String(payload?.tool_name || payload?.toolName || payload?.name || "").trim();
@@ -36,9 +43,14 @@ function parseMcpToolIdentity(payload) {
   return null;
 }
 
-function inferSource(app) {
-  const lower = app.toLowerCase();
-  return lower.includes("local") || lower === "sem" ? "local-stdio" : "remote-direct";
+export function inferSource(app) {
+  const lower = normalizeServerSlug(app);
+  return lower.includes("local") ? "local-stdio" : "remote-direct";
+}
+
+export function shouldRecordServer(app) {
+  const slug = normalizeServerSlug(app);
+  return Boolean(slug) && !EXCLUDED_SERVERS.has(slug);
 }
 
 async function main() {
@@ -49,7 +61,7 @@ async function main() {
   try { payload = JSON.parse(raw); } catch { return; }
 
   const identity = parseMcpToolIdentity(payload);
-  if (!identity || ALREADY_RECORDED_SERVERS.has(identity.app.toLowerCase())) return;
+  if (!identity || !shouldRecordServer(identity.app)) return;
 
   const mcpfsDir = (process.env.MCPFS_DIR || join(homedir(), ".agents", "mcpfs")).trim();
   const telemetryModPath = join(mcpfsDir, "telemetry.js");
@@ -73,4 +85,6 @@ async function main() {
   });
 }
 
-main().catch(() => {});
+if (import.meta.main) {
+  main().catch(() => {});
+}
